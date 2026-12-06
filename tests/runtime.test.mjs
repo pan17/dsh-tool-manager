@@ -1443,6 +1443,25 @@ describe("a compaction keep limit", () => {
     ];
   }
 
+  /** A tool call that folds older history outside the DSH compaction pipeline. */
+  function externalFold(callId, isError = false) {
+    return [
+      { type: "tool/call", data: { callId, name: "compress", arguments: JSON.stringify({ limit: 1 }) } },
+      {
+        type: "tool/result",
+        data: {
+          message: {
+            role: "tool",
+            source: { kind: "tool", callId },
+            toolCallId: callId,
+            content: [{ type: "text", text: "{}" }],
+            isError,
+          },
+        },
+      },
+    ];
+  }
+
   function host(events, policy) {
     const schema = (name) => ({ name, description: name, parameters: {} });
     const names = ["read", "github_issue", "web_search"];
@@ -1647,6 +1666,45 @@ describe("a compaction keep limit", () => {
 
     assert.deepEqual(h.restricted, ["github_issue"], "the event itself closes the older group");
     assert.equal(h.guard({ name: "web_search" }), undefined);
+    await runtime.dispose();
+  });
+
+  it("treats a completed external fold call as a compaction boundary", async () => {
+    const h = host([...open("a", "GitHub"), ...open("b", "Search")], {
+      disabled: [],
+      groups,
+      keepAfterCompaction: 1,
+    });
+    const runtime = new ToolPolicyRuntime(h.context, presets, h.settings);
+    runtime.start();
+    assert.deepEqual(h.restricted, [], "both groups are open before the fold");
+
+    const fold = externalFold("fold-1");
+    const base = h.agent.session.seq;
+    h.append(fold);
+    h.sessionEvent()(h.agent.session, { type: "tool/result", seq: base + fold.length - 1, data: fold[1].data });
+
+    assert.deepEqual(h.restricted, ["github_issue"], "the older group is closed like after compaction/end");
+    const set = await h.hostTools.resolve({ agent: h.agent });
+    assert.deepEqual([...set.view().keys()], ["read", "web_search"]);
+    await runtime.dispose();
+  });
+
+  it("ignores an external fold call that failed", async () => {
+    const h = host([...open("a", "GitHub"), ...open("b", "Search")], {
+      disabled: [],
+      groups,
+      keepAfterCompaction: 1,
+    });
+    const runtime = new ToolPolicyRuntime(h.context, presets, h.settings);
+    runtime.start();
+
+    const fold = externalFold("fold-2", true);
+    const base = h.agent.session.seq;
+    h.append(fold);
+    h.sessionEvent()(h.agent.session, { type: "tool/result", seq: base + fold.length - 1, data: fold[1].data });
+
+    assert.deepEqual(h.restricted, [], "nothing was forgotten, so nothing may be closed");
     await runtime.dispose();
   });
 

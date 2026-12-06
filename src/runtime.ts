@@ -13,7 +13,7 @@ import {
   catalogHistory,
   isEnterDecision,
 } from "./catalog.js";
-import { restoredExposureNames } from "./exposure-history.js";
+import { EXTERNAL_COMPACTION_TOOL_NAME, restoredExposureNames } from "./exposure-history.js";
 import {
   applyMcpNoticeDecision,
   createMcpToolDefinitions,
@@ -72,6 +72,18 @@ interface AgentState {
   exposureScanSeq: number;
   /** Whether the next catalog publication must explain a compaction reset. */
   catalogReset?: boolean;
+}
+
+/** True when a `tool/result` settles a completed external fold call. */
+function isExternalCompactionResult(data: unknown, callNames: Map<string, string>): boolean {
+  const message = asRecord(asRecord(data)?.message);
+  if (message === undefined || message.isError === true) return false;
+  const source = asRecord(message.source);
+  const callId = typeof message.toolCallId === "string"
+    ? message.toolCallId
+    : typeof source?.callId === "string" ? source.callId : undefined;
+  if (callId === undefined) return false;
+  return callNames.get(callId) === EXTERNAL_COMPACTION_TOOL_NAME;
 }
 
 export class ToolPolicyRuntime {
@@ -522,7 +534,11 @@ export class ToolPolicyRuntime {
    * @param event - the appended event.
    */
   private onSessionEvent(session: unknown, event: unknown): void {
-    if (asRecord(event)?.type !== "compaction/end") return;
+    const type = asRecord(event)?.type;
+    // A completed compaction, or the result that settles an external fold call:
+    // both replace older history, and both must be seen before the next
+    // `tools.resolve()` snapshots the step.
+    if (type !== "compaction/end" && type !== "tool/result") return;
     if (asRecord(asRecord(event)?.data)?.error !== undefined) return;
     const state = this.stateForSession(session);
     if (state) this.applyCompactionPolicy(state);
@@ -554,6 +570,10 @@ export class ToolPolicyRuntime {
   /**
    * Re-derive the opened groups once a compaction has landed.
    *
+   * An external fold (see `EXTERNAL_COMPACTION_TOOL_NAME`) counts as a
+   * compaction: it replaces older history the same way, and its keep limit has
+   * to be applied before the model reads the next request.
+   *
    * Compaction rewrites the model-visible surface, so the `tool_list` results
    * that justified older openings may no longer be in the transcript the model
    * reads. When the Preset asks for a limit, keeping every group ever opened
@@ -576,8 +596,23 @@ export class ToolPolicyRuntime {
       return;
     }
     let compacted = false;
+    // An external fold is recognised by the tool that performed it, so the scan
+    // remembers which call name each id settled.
+    const callNames = new Map<string, string>();
     for (let seq = Math.min(state.exposureScanSeq, session.seq); seq < session.seq; seq += 1) {
       const event = session.eventAt(seq);
+      if (event?.type === "tool/call") {
+        const call = asRecord(event.data);
+        if (typeof call?.callId === "string" && typeof call.name === "string") {
+          callNames.set(call.callId, call.name);
+        }
+        continue;
+      }
+      if (event?.type === "tool/result") {
+        if (isExternalCompactionResult(event.data, callNames)) compacted = true;
+        if (compacted) break;
+        continue;
+      }
       if (event?.type !== "compaction/end") continue;
       // A failed attempt closes its bracket with the failure; the transcript was
       // not replaced, so nothing was forgotten and nothing may be closed.
