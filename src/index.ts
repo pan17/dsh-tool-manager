@@ -420,7 +420,35 @@ export function apply(ctx: unknown): void {
     defaultPreset,
     observed: (presetId) => runtime.observedSchemasFor(presetId),
   });
-  const ensureAllPresetSchemas = (): Promise<void> => catalog.ensureAll();
+  /**
+   * Memoize the roster-wide probe.
+   *
+   * `catalog.ensureAll()` mounts and measures every Preset that has no live
+   * Agent, which is the heaviest part of a `/tool-manager/api/snapshot` request
+   * (eleven Presets, ~4.2 MB of schemas here). The page polls it, so without a
+   * cache every poll re-probes the whole roster and blocks the event loop.
+   *
+   * Keyed on `config.revision` only: a registry instance changes identity on
+   * every `services()` read, so including it would make the cache miss
+   * unconditionally (that was the bug in an earlier local patch).
+   */
+  const ENSURE_TTL_MS = 60_000;
+  let ensureCache: { at: number; revision: number } | undefined;
+  let ensureInflight: { revision: number; promise: Promise<void> } | undefined;
+  const ensureAllPresetSchemas = async (): Promise<void> => {
+    if (!services()) return;
+    const revision = config.revision;
+    if (ensureCache && ensureCache.revision === revision && Date.now() - ensureCache.at < ENSURE_TTL_MS) return;
+    if (ensureInflight && ensureInflight.revision === revision) return ensureInflight.promise;
+    const promise = catalog.ensureAll();
+    ensureInflight = { revision, promise };
+    try {
+      await promise;
+      ensureCache = { at: Date.now(), revision };
+    } finally {
+      if (ensureInflight?.promise === promise) ensureInflight = undefined;
+    }
+  };
 
   // Mount order is a best-effort prediction of DSH's per-Agent reconciliation
   // race; this watch is the part that does not depend on winning it. It
@@ -485,20 +513,51 @@ export function apply(ctx: unknown): void {
       }
     };
 
-    /** Build a snapshot from whatever services are live at this moment. */
-    const buildCurrentSnapshot = async (): Promise<ToolManagerSnapshot> => {
-      const live = services();
-      if (!live) throw new Error(SERVICE_RELOADING);
-      const snapshot = await buildSnapshot(
-        live.presets,
-        live.tools,
-        config.get(),
-        config.revision,
-        config.path,
-        catalog.schemasFor,
-      );
-      return { ...snapshot, ...generationView() };
+    /**
+     * Build a snapshot from whatever services are live at this moment.
+     *
+     * The catalog half is cached per `config.revision` for {@link SNAPSHOT_TTL_MS}
+     * and concurrent builds share one promise. Building it walks every
+     * composition, reads each Preset scope and estimates tokens; on an
+     * eleven-Preset roster that was seconds of synchronous work per poll. The
+     * generation block is deliberately *not* cached — it is two cheap reads and
+     * the page names the selected model, so a 60 s stale value would mislead.
+     */
+    const SNAPSHOT_TTL_MS = 60_000;
+    let catalogSnapshotCache: { at: number; revision: number; value: ToolManagerSnapshot } | undefined;
+    let catalogSnapshotInflight: { revision: number; promise: Promise<ToolManagerSnapshot> } | undefined;
+    const buildCatalogSnapshot = async (revision: number): Promise<ToolManagerSnapshot> => {
+      if (catalogSnapshotCache && catalogSnapshotCache.revision === revision && Date.now() - catalogSnapshotCache.at < SNAPSHOT_TTL_MS) {
+        return catalogSnapshotCache.value;
+      }
+      if (catalogSnapshotInflight && catalogSnapshotInflight.revision === revision) {
+        return catalogSnapshotInflight.promise;
+      }
+      const promise = (async () => {
+        const current = services();
+        if (!current) throw new Error(SERVICE_RELOADING);
+        const value = await buildSnapshot(
+          current.presets,
+          current.tools,
+          config.get(),
+          config.revision,
+          config.path,
+          catalog.schemasFor,
+        );
+        catalogSnapshotCache = { at: Date.now(), revision, value };
+        return value;
+      })();
+      catalogSnapshotInflight = { revision, promise };
+      try {
+        return await promise;
+      } finally {
+        if (catalogSnapshotInflight?.promise === promise) catalogSnapshotInflight = undefined;
+      }
     };
+    const buildCurrentSnapshot = async (): Promise<ToolManagerSnapshot> => ({
+      ...(await buildCatalogSnapshot(config.revision)),
+      ...generationView(),
+    });
 
     /**
      * The generation-model block the page renders beside the tool catalog.
