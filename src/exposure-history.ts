@@ -2,6 +2,17 @@ import type { AgentSessionLike, SessionEventLike } from "./dsh.js";
 import { DISCOVERY_TOOL_NAME, type ResolvedGroupView } from "./types.js";
 
 /**
+ * A fold signal from outside the DSH compaction pipeline.
+ *
+ * Some deployments put their own context manager in front of the Session log:
+ * it replaces older history with a summary of its own and never emits
+ * `compaction/end`. Its tool call is then the only durable record that a fold
+ * happened, so a completed call marks a compaction boundary exactly the way
+ * `compaction/end` does — same keep limit, same interval bookkeeping.
+ */
+export const EXTERNAL_COMPACTION_TOOL_NAME = "compress";
+
+/**
  * How the exposure fold reads one Session log.
  */
 export interface ExposureHistoryOptions {
@@ -87,6 +98,8 @@ class ExposureFold {
   private readonly pendingOpens = new Map<string, string>();
   /** Native member-tool calls awaiting their result: callId → canonical group. */
   private readonly pendingUses = new Map<string, string>();
+  /** External fold calls awaiting their result. */
+  private readonly pendingExternalCompactions = new Set<string>();
 
   constructor(options: ExposureHistoryOptions) {
     if (options.groups !== undefined) {
@@ -140,6 +153,10 @@ class ExposureFold {
       if (value !== undefined) this.pendingOpens.set(record.callId, value);
       return;
     }
+    if (record.name === EXTERNAL_COMPACTION_TOOL_NAME) {
+      this.pendingExternalCompactions.add(record.callId);
+      return;
+    }
     const group = this.groupOfTool?.get(record.name);
     if (group !== undefined) this.pendingUses.set(record.callId, group);
   }
@@ -147,6 +164,10 @@ class ExposureFold {
   private observeResult(data: unknown, seq: number): void {
     const settled = settledCall(asRecord(asRecord(data)?.message));
     if (settled === undefined) return;
+    if (this.pendingExternalCompactions.delete(settled.callId)) {
+      if (!settled.isError) this.observeCompaction({}, seq);
+      return;
+    }
     const opened = this.pendingOpens.get(settled.callId);
     if (opened !== undefined) {
       this.pendingOpens.delete(settled.callId);
