@@ -34,15 +34,30 @@ export interface ToolSchemaLike {
   parameters: Record<string, unknown>;
 }
 
+/** One registered tool definition, including the fields schemas() projects away. */
+export interface ToolDefinitionLike extends ToolSchemaLike {
+  /** Canonical output declaration used by the PTC SDK renderer. */
+  output?: { schema?: unknown };
+  [key: string]: unknown;
+}
+
 export interface ToolRuntimeLike {
+  /**
+   * Model-facing schemas visible to one scope.
+   *
+   * On DSH 0.3+ the compatibility layer in `registry-compat.ts` supplies this
+   * method from the selected root registry (native entries or PTC bindings).
+   */
   schemas(scope?: unknown): ToolSchemaLike[];
   /**
    * Raw visible definitions, including the `output` schema that `schemas()`
    * projects away. Absent on a Host older than the PTC transport.
    */
-  definitions?(scope?: unknown): readonly unknown[];
+  definitions?(scope?: unknown): readonly ToolDefinitionLike[];
   /** The executor this scope runs; its SDK renderer is what a PTC request reads. */
   selectExecutor?(scope?: unknown): unknown;
+  /** The selected root's complete entries; supplied only by the 0.3+ shim. */
+  getAll?(scope?: unknown): readonly ToolDefinitionLike[];
   register(definition: unknown): () => void;
   restrict(filter: { deny: string[] }): () => void;
   guard?(guard: (execution: { name: string }) => string | undefined): () => void;

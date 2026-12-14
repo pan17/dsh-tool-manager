@@ -25,12 +25,19 @@ import { PresetBindingRepair, type RepairAgentDiagnostics, type RepairDiagnostic
 import type { UserNoticeInput } from "./notices.js";
 import { PromptToolAffinity } from "./prompt-affinity.js";
 import {
+  activateToolRegistryCompat,
+  deactivateToolRegistryCompat,
+  installToolRegistryCompat,
+  type RegistryPolicyHooks,
+} from "./registry-compat.js";
+import {
   asRecord,
   denyNames,
   findGroup,
   groupForTool,
   isMcpMode,
   matchesAnyPattern,
+  mcpDenyNames,
   mcpGroupedNames,
   mcpGroups,
   parseKnownRestrictable,
@@ -110,6 +117,10 @@ export class ToolPolicyRuntime {
   private restoreSchemasBridge?: () => void;
   /** The registry instance the observed schemas belong to. */
   private presetsInstance?: AgentPresetsLike;
+  /** Whether the 0.3 root-registry compatibility layer is active. */
+  private registryCompat = false;
+  /** Policy callbacks the compatibility layer asks for on every read. */
+  private readonly compatHooks: RegistryPolicyHooks;
 
   constructor(
     private readonly ctx: ContextLike,
@@ -129,6 +140,12 @@ export class ToolPolicyRuntime {
   ) {
     this.settings = initial;
     this.repairs = new PresetBindingRepair({ warn: (message) => this.warn(message) });
+    this.compatHooks = {
+      beforeRead: (scope) => this.compatBeforeRead(scope),
+      declarationHidden: (scope) => this.compatDeclarationHidden(scope),
+      callHidden: (scope) => this.compatCallHidden(scope),
+      dispatchAllowed: (agent, name) => this.compatDispatchAllowed(agent, name),
+    };
   }
 
   start(): void {
@@ -139,10 +156,20 @@ export class ToolPolicyRuntime {
       this.ctx.get("tools"),
       (this.ctx as ContextLike & { registry?: unknown }).registry,
     );
+    // DSH 0.3 replaced the executor API with root registries. Install the
+    // translation layer before any baseline read or the first model step.
+    if (installToolRegistryCompat(this.ctx.get("tools"))) {
+      this.registryCompat = true;
+      activateToolRegistryCompat(this.compatHooks);
+    }
     this.registerDiscovery();
     this.syncMcpTools();
-    this.installStepFilter();
-    this.installSchemasBridge();
+    // The old executor hooks are retained for DSH 0.2.x. On 0.3.x the root
+    // registry compatibility layer above owns declaration filtering.
+    if (!this.registryCompat) {
+      this.installStepFilter();
+      this.installSchemasBridge();
+    }
     const agents = this.ctx.get<{ list(): AgentLike[] }>("agents");
     for (const agent of agents?.list() ?? []) this.install(agent);
 
@@ -302,6 +329,59 @@ export class ToolPolicyRuntime {
     return policyFor(this.settings, this.presetId(agent));
   }
 
+  private stateForScope(scope: unknown): AgentState | undefined {
+    if (scope === null || typeof scope !== "object") return undefined;
+    return this.states.get(scope as AgentLike);
+  }
+
+  /** Adopt tools that landed after this Agent's baseline snapshot. */
+  private compatBeforeRead(scope: unknown): void {
+    const state = this.stateForScope(scope);
+    if (state === undefined) return;
+    try {
+      this.syncBaseline(state);
+    } catch {
+      // A refresh must never break a step; the guard still enforces the policy.
+    }
+  }
+
+  /**
+   * Names the compatibility layer must remove from model-facing declarations.
+   *
+   * Group mode hides explicit disables, closed groups and still-folded
+   * on-demand groups. MCP mode additionally keeps every on-demand group member
+   * out of the declaration list while leaving those names dispatchable.
+   */
+  private compatDeclarationHidden(scope: unknown): ReadonlySet<string> | undefined {
+    const state = this.stateForScope(scope);
+    if (state === undefined) return undefined;
+    const policy = this.policy(state.agent);
+    const hidden = new Set(denyNames(policy, state.baseline, state.exposures));
+    if (isMcpMode(policy)) {
+      for (const name of mcpGroupedNames(policy, state.baseline)) hidden.add(name);
+    }
+    return hidden;
+  }
+
+  /** Names the compatibility layer must remove from callable/program bindings. */
+  private compatCallHidden(scope: unknown): ReadonlySet<string> | undefined {
+    const state = this.stateForScope(scope);
+    if (state === undefined) return undefined;
+    const policy = this.policy(state.agent);
+    return new Set(isMcpMode(policy)
+      ? mcpDenyNames(policy, state.baseline)
+      : denyNames(policy, state.baseline, state.exposures));
+  }
+
+  /** MCP mode only: grouped names stay callable after a direct model call. */
+  private compatDispatchAllowed(agent: unknown, name: string): boolean {
+    const state = this.stateForScope(agent);
+    if (state === undefined) return false;
+    const policy = this.policy(state.agent);
+    if (!isMcpMode(policy)) return false;
+    return !mcpDenyNames(policy, state.baseline).includes(name);
+  }
+
   private hostTools(): ToolRuntimeLike | undefined {
     return this.ctx.get<ToolRuntimeLike>("tools");
   }
@@ -368,24 +448,27 @@ export class ToolPolicyRuntime {
       // tool list is authoritative, so hiding declarations here works.
       // DSH >= 0.2.2: it receives a PromptPresentation (sections/contexts/
       // variables) and the provider's declarations are re-attached AFTER the
-      // waterfall, so only section text can still be filtered. The guard keeps
-      // blocking the call itself either way.
-      if (Array.isArray(assembly.tools)) {
+      // waterfall. 0.3.x hides declarations at the root registry instead; only
+      // section text can be changed here. Omitting a section no longer retires
+      // it (the admission fold keeps the last committed text), so hidden
+      // sections are emptied rather than dropped.
+      if (Array.isArray(assembly.tools) || this.registryCompat) {
         this.declarationFiltering = true;
       } else {
         this.declarationFiltering = false;
         this.warnUnrestrictable();
       }
-      const sections = assembly.sections.filter((section) => (
-        !sectionHidden(
-          section as PromptSectionLike,
-          state.baseline,
-          policy,
-          folded,
-          hidden,
-          this.affinity,
-        )
-      ));
+      const hideSection = (section: { name: string; [key: string]: unknown }): boolean => sectionHidden(
+        section as PromptSectionLike,
+        state.baseline,
+        policy,
+        folded,
+        hidden,
+        this.affinity,
+      );
+      const sections = this.registryCompat
+        ? assembly.sections.map((section) => (hideSection(section) ? { ...section, text: "" } : section))
+        : assembly.sections.filter((section) => !hideSection(section));
       const filtered: PromptPresentationLike = { ...assembly, sections };
       if (Array.isArray(assembly.tools)) {
         filtered.tools = assembly.tools.filter((schema) => !hidden.has(schema.name));
@@ -1104,6 +1187,7 @@ export class ToolPolicyRuntime {
 
   /** Explain the remaining limitation once, and only when it actually bites. */
   private warnUnrestrictable(): void {
+    if (this.registryCompat) return;
     if (this.declarationFiltering !== false || this.warnedUnrestrictable) return;
     // The per-step filter already removes these names from everything the
     // model sees, so there is nothing to report.
@@ -1126,6 +1210,10 @@ export class ToolPolicyRuntime {
     this.restoreStepFilter = undefined;
     this.restoreSchemasBridge?.();
     this.restoreSchemasBridge = undefined;
+    if (this.registryCompat) {
+      deactivateToolRegistryCompat(this.compatHooks);
+      this.registryCompat = false;
+    }
     for (const agent of [...this.states.keys()]) this.uninstall(agent);
     this.mutating = true;
     try {

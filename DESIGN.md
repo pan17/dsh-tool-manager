@@ -44,7 +44,7 @@ mcp__<serverName>__<rawToolName>
 
 `restrict()` 只作用于 inherited（global + 祖先 scope）注册，Agent 自身作用域的注册按设计始终可见。DSH 0.2.2 之前，这一块由 `system-prompt/assemble` 的 `assembly.tools` 过滤兜住；0.2.2 把该 waterfall 改成只含 `sections` / `contexts` / `variables` 的 `PromptPresentation`，并在 waterfall 之后挂回工具声明，提示词层已无法删除声明。
 
-### 2.2.1 0.2.2 起改为过滤每一步的准入集合
+### 2.2.1 0.2.2–0.2.x 起改为过滤每一步的准入集合
 
 0.2.2 的 agent loop 在 `preStep()` 中先 `tools.resolve({ agent, modelSelection, signal })` 得到该步准入集合，随后提示词声明（`definitions()` → `toolSet.view()`）、PTC 绑定与 `executable()` 查找全部从这份集合派生。
 
@@ -74,6 +74,21 @@ DSH 的 section 注册只有 `name` / `order` / `text` / `interpolate`，没有�
 归属只认该 section 所属 plugin entry 自己声明并注册的工具，不把正文里提到的其他插件工具算进来。例如 `tool:pty-panel` 的正文可能提到 `terminal_open`/`terminal_close`，但它们属于 `dsh-tool-terminal`，不会改变 `tool:pty-panel` 归 `dsh-terminal-panel` 的 `user_terminal_*` 工具这一事实；`user_terminal_*` 全隐藏时段落照常删除，避免用正文猜测把失效说明留下。
 
 若某 `tool:<族名>` 的 callback/模块声明无法恢复（例如插件动态拼接 section 名或工具名），该段回退到旧行为（按 label 自身判定），不会误删。恢复只会记录同一 plugin entry 的显式声明；任何成员可见都会保留，因此最坏情况是多留一段，不会删掉仍有效的说明。包装器只观察、不改写调用语义，且按原型各装一次；观察结果放在 `globalThis`（与 §2.6 的跨重载内存同一原则），插件重载不丢。
+
+### 2.2.3 0.3.0 起改接 root tool registry
+
+0.3.0 删除了 `ToolsService.resolve()`、`schemas()`、`definitions()`、`executable()` 与 `selectExecutor()`。每个模型步骤由 `ToolStep.capture()` 直接读 `ToolsService.getAll(agent)`：这份列表同时是模型声明、`ToolStep.declares()` 的执行边界和原生派发查找的输入。PTC 则把根注册表换成 `PtcToolRegistry`：程序绑定由 `PtcToolRegistry.bindings(scope, toolStep)` 提供，SDK 文本由 `PtcToolRegistry.renderSdk(toolStep)` 生成，两者不再经过 `ToolsService.schemas()`。
+
+插件因此新增 `src/registry-compat.ts`，按特性探测安装一层兼容：
+
+- 在 `ToolsService.prototype` 上补回 0.2.x 的 `schemas()`、`definitions()`、`selectExecutor()` 投影；原生根走原始 `getAll()`，PTC 根走 `bindings()`，页面目录、baseline 和 token 估算继续使用同一套代码。
+- 包装 `ToolsService.getAll()`：按当前 Agent 的策略从返回列表中过滤声明。组模式下等同 `denyNames()`；MCP 模式下再把 `mcpGroupedNames()` 一并从声明中移除，但保留其派发能力。
+- 包装 `ToolsService.execute()`：只给 `ToolStep.declares()` 的检查加一个 MCP 专用的 fallback，让 `tool_find` 返回的组内工具可以按名直接派发；普通组模式不会得到这个 fallback。真正的 guard、审批、参数校验和日志仍走宿主原生 pipeline。
+- 包装 `PtcToolRegistry` 根的 `bindings()` 与 `renderSdk()`：`bindings()` 过滤关闭/禁用名称但保留 MCP 组内绑定，`renderSdk()` 再按声明集过滤 SDK 文本。这样 PTC 程序能调用组内工具，模型读到的 SDK 却没有它们。
+- `system-prompt/assemble` 在 0.3.x 收到 `PromptPresentation`，省略 section 不会撤回已 commit 的段落；兼容路径把隐藏段落写成空 `text`，由 admission fold 生成 retirement 更新。
+- `ToolsService.getAll()` 每次读取前调用一次轻量 baseline 刷新，补上 0.2.x `resolve()` 包装里的热装工具核对；0.3.x 的 root 读取失败会安全回退为“守卫仍拦截，声明可能多留一个步骤”。
+
+旧宿主仍走原来的 `resolve()` / `schemas()` 包装；0.3 路径只在检测到新 surface 时启用。两套路径共享同一份 `ToolPolicyRuntime`、`denyNames()`、MCP 分组和 PTC 定价逻辑。
 
 ### 2.3 每个模型 step 都重新组装工具目录
 
@@ -208,14 +223,14 @@ interface ToolManagerSettings {
 
 组名与描述由一条 notice 注入，`tool_find({ group })` 只读地返回整组每个工具的完整 JSON Schema，读取本身不改变任何会话状态。
 
-实现落点：
+实现落点（以下 1–4 是 DSH 0.2.x 的路径；DSH 0.3.x 的等价路径见 §2.2.3）：
 
 1. `tools.resolve()` 的包装返回自定义 `ResolvedToolSet`，其 `view()` 给出 `ReachableView`：`Symbol.iterator` / `size` / `keys` / `values` / `entries` 只列声明集合，`get` / `has` 额外命中组内工具。DSH 读声明时靠迭代，原生派发靠 `tools.executable()` → `get()`，两条路自然分开。
 2. 不调用 `restrict()`：组内工具必须留在注册表里才能被 `get()` 命中；`disabled` 由步骤集合与 guard 双重拦截。
 3. `tool_find` 只在至少一个 Preset 处于 mcp 模式时注册，全部切回按需组后即注销；`tool_list` 在 mcp 模式下移出步骤集合（注册不删）。
 4. 组为空 → 不进目录；组内有已关闭工具 → 该工具仍被 guard 拒绝；组名重复 → 归第一个命中的组。
 
-### 3.4.1 PTC 传输下的同一条路
+### 3.4.1 PTC 传输下的同一条路（0.2.x）
 
 PTC 不给模型看 JSON 工具表，而是按 `tools.schemas(agent, toolSet)` 为每个名字生成一份**程序内绑定**：`await tools.<name>(...)` 里名字不存在就是 `TypeError`。宿主里这两次读取（渲染 SDK 文本的 `definitions()` 与生成绑定的 `schemas()`）原本共用一次 `view().values()` 遍历，所以 `ReachableView` 把组内工具排除出 `values()` 之后，它们在 `run_code` 程序里就没有绑定——1.5.0 在 PTC Preset 上不可用的根因就在这里。
 

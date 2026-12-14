@@ -3,6 +3,18 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.7.0] - 2026-12-14
+
+### Changed
+
+- 适配 DSH `0.3.0-rc.1` 的 root tool registry，同时保留 DSH `0.2.2-rc.1`—`0.2.x` 的执行器兼容代码路径；包声明兼容范围设为 **`>=0.3.0-rc.1 <0.4.0-0`**，0.2.x 用户继续使用 `1.6.0`。0.3.0 删除了 `ToolsService.resolve()`、`schemas()`、`definitions()`、`executable()` 和 `selectExecutor()`，改由 `ToolsService.getAll()` / `ToolStep` / PTC `PtcToolRegistry.bindings()` / `renderSdk()` 提供声明、派发和程序绑定。插件新增 `src/registry-compat.ts` 按特性探测投影旧接口，因此设置页目录、baseline、分组、`tool_list`、MCP 模式、PTC 程序绑定和 token 估算的现有功能保持不变。
+- DSH `0.3` 的 `system-prompt/assemble` 改为增量 `PromptPresentation`：省略段落不会撤回已提交的段落。隐藏段落现在写为空 `text`，由宿主的 admission fold 生成 retirement 更新；0.2.x 仍使用原来的段落过滤路径。
+- 开发依赖与文档更新到 DSH `0.3.0-rc.1` 的 registry 语义；`engines.node` 提升到 Node.js `>=24.9.0`（DSH `0.3.0` 本身要求 `^24.22.3 || >=26.13.1`）。
+
+### Added
+
+- `ToolRegistryCompat` 覆盖 `ToolsService.getAll()` 声明过滤、MCP 模式下 `ToolStep` 的组内工具派发 fallback，以及 PTC 根的 `bindings()` / `renderSdk()` 分离；新增 `tests/registry-compat.test.mjs`。
+
 ## [1.6.0] - 2026-11-26
 
 ### Added

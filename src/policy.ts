@@ -310,7 +310,7 @@ export function denyNames(
   return toolNames.filter((name) => hidden.has(name));
 }
 
-function mcpDenyNames(
+export function mcpDenyNames(
   policy: PresetToolPolicy,
   toolNames: readonly string[],
 ): string[] {
