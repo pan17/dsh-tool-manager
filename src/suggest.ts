@@ -6,11 +6,22 @@ import type {
   ToolSchemaLike,
 } from "./dsh.js";
 import type { GenerationSettings } from "./types.js";
+import { LocalizedError, translate, type LocaleId } from "./i18n.js";
 
 export const DEFAULT_SUGGESTION_TIMEOUT_MS = 60_000;
 export const DEFAULT_AUTO_GROUP_TIMEOUT_MS = 120_000;
 export const MIN_GENERATION_TIMEOUT_MS = 5_000;
 export const MAX_GENERATION_TIMEOUT_MS = 600_000;
+/**
+ * Stable routing key for auxiliary generation requests.
+ *
+ * Auto-naming and auto-grouping run outside any DSH Session, but some provider
+ * routes reject a request that carries no conversation key (OpenCode Go answers
+ * `400 MissingSessionID`) and others use the key for prompt-cache affinity.
+ * The value is opaque and deliberately constant, so retries, repeated
+ * generation and Host restarts all keep the same provider-side route.
+ */
+export const GENERATION_SESSION_ID = "tool-manager-generation-v1";
 
 export interface GroupSuggestion {
   name: string;
@@ -21,6 +32,8 @@ export interface GroupSuggestionRequest {
   tools: ToolSchemaLike[];
   otherGroupNames: string[];
   prompt?: string;
+  /** UI locale used for the system prompt and Host notices. */
+  locale?: LocaleId;
   /**
    * Already resolved provider/model for this request. Absent follows the
    * deployment default model, which is the historical behaviour.
@@ -41,6 +54,8 @@ export interface AutoGroupRequest {
   tools: ToolSchemaLike[];
   otherGroupNames: string[];
   prompt?: string;
+  /** UI locale used for the system prompt and Host notices. */
+  locale?: LocaleId;
   /** Already resolved provider/model; absent follows the default model. */
   selection?: ModelSelectionLike;
 }
@@ -82,6 +97,7 @@ export async function resolveGenerationSelection(
   catalog: GenerationModelCatalogLike | undefined,
   defaultModel: AgentDefaultModelLike,
   choice: GenerationSettings | undefined,
+  locale: LocaleId = "zh",
 ): Promise<ResolvedGenerationSelection> {
   const provider = typeof choice?.provider === "string" ? choice.provider.trim() : "";
   const model = typeof choice?.model === "string" ? choice.model.trim() : "";
@@ -102,12 +118,17 @@ export async function resolveGenerationSelection(
     model,
     ...(effort ? { reasoningEffort: effort } : {}),
   };
-  const fallback = (reason: string): ResolvedGenerationSelection => {
+  const fallback = (reason: "provider" | "model"): ResolvedGenerationSelection => {
     const selection = defaultModel.currentSelection();
+    const key = reason === "provider"
+      ? "所选生成模型「{model}」的 Provider 当前不可用（可能已被删除或未配置），已回退到默认模型「{fallback}」。"
+      : "所选生成模型「{model}」当前不可用（可能已被删除或未配置），已回退到默认模型「{fallback}」。";
     return {
       selection,
-      notice: `所选生成模型「${chosen.provider}/${chosen.model}」${reason}`
-        + `已回退到默认模型「${selection.provider}/${selection.model}」。`,
+      notice: translate(locale, key, {
+        model: `${chosen.provider}/${chosen.model}`,
+        fallback: `${selection.provider}/${selection.model}`,
+      }),
     };
   };
 
@@ -115,7 +136,7 @@ export async function resolveGenerationSelection(
 
   const providers = readProviders(catalog);
   if (providers && !providers.some((provider) => provider.id === chosen.provider)) {
-    return fallback("的 Provider 当前不可用（可能已被删除或未配置），");
+    return fallback("provider");
   }
   let models: readonly { id: string }[];
   try {
@@ -126,10 +147,10 @@ export async function resolveGenerationSelection(
     return { selection: chosen };
   }
   if (!models.some((model) => model.id === chosen.model)) {
-    return fallback("当前不可用（可能已被删除或未配置），");
+    return fallback("model");
   }
 
-  return resolveEffort(catalog, chosen);
+  return resolveEffort(catalog, chosen, locale);
 }
 
 function readProviders(catalog: GenerationModelCatalogLike): readonly { id: string }[] | undefined {
@@ -151,6 +172,7 @@ function readProviders(catalog: GenerationModelCatalogLike): readonly { id: stri
 async function resolveEffort(
   catalog: GenerationModelCatalogLike,
   chosen: ModelSelectionLike,
+  locale: LocaleId = "zh",
 ): Promise<ResolvedGenerationSelection> {
   const requested = chosen.reasoningEffort;
   if (!requested || typeof catalog.resolveModelInfo !== "function") return { selection: chosen };
@@ -172,16 +194,20 @@ async function resolveEffort(
     : undefined;
   // "生成模型", not "所选生成模型": the same replacement happens when the page
   // only overrode the level of the deployment default model.
-  const label = `生成模型「${chosen.provider}/${chosen.model}」`;
+  const model = `${chosen.provider}/${chosen.model}`;
   return {
     selection: {
       provider: chosen.provider,
       model: chosen.model,
       ...(replacement ? { reasoningEffort: replacement } : {}),
     },
-    notice: replacement
-      ? `${label}不支持推理强度「${requested}」，已改用该模型的默认强度「${replacement}」。`
-      : `${label}不支持推理强度「${requested}」，已改为不指定推理强度。`,
+    notice: translate(locale, replacement
+      ? "生成模型「{model}」不支持推理强度「{requested}」，已改用该模型的默认强度「{replacement}」。"
+      : "生成模型「{model}」不支持推理强度「{requested}」，已改为不指定推理强度。", {
+      model,
+      requested,
+      ...(replacement ? { replacement } : {}),
+    }),
   };
 }
 
@@ -191,7 +217,7 @@ export async function generateGroupSuggestion(
   request: GroupSuggestionRequest,
   timeoutMs = DEFAULT_SUGGESTION_TIMEOUT_MS,
 ): Promise<GroupSuggestion> {
-  if (request.tools.length === 0) throw new Error("请至少选择一个工具后再生成");
+  if (request.tools.length === 0) throw new LocalizedError("请至少选择一个工具后再生成");
 
   const customPrompt = normalizeCustomPrompt(request.prompt);
   const prompt = customPrompt ?? buildSuggestionPrompt(request);
@@ -200,15 +226,20 @@ export async function generateGroupSuggestion(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort("tool-manager group suggestion timed out"), effectiveTimeoutMs);
   try {
-    const text = await collectModelText(llm, selection, prompt, controller.signal);
+    const text = await collectModelText(llm, selection, prompt, controller.signal, request.locale);
     const suggestion = parseGroupSuggestion(text);
     const conflicts = new Set(request.otherGroupNames.map(normalizeComparableName));
     if (conflicts.has(normalizeComparableName(suggestion.name))) {
-      throw new Error(`模型生成的名称“${suggestion.name}”与现有分组重复，请重试或手动修改`);
+      throw new LocalizedError("模型生成的名称“{name}”与现有分组重复，请重试或手动修改", { name: suggestion.name });
     }
     return suggestion;
   } catch (error) {
-    throw generationError(error, controller.signal, "自动生成名称和描述", effectiveTimeoutMs);
+    throw generationError(
+      error,
+      controller.signal,
+      translate(request.locale ?? "zh", "自动生成名称和描述"),
+      effectiveTimeoutMs,
+    );
   } finally {
     clearTimeout(timeout);
   }
@@ -223,10 +254,12 @@ export function selectSuggestionTools(
     if (typeof value !== "string" || !value.trim()) throw new Error("toolNames must contain non-empty strings");
     return value.trim();
   }))];
-  if (names.length === 0) throw new Error("请至少选择一个工具后再生成");
+  if (names.length === 0) throw new LocalizedError("请至少选择一个工具后再生成");
   const byName = new Map(schemas.map((schema) => [schema.name, schema]));
   const unknown = names.filter((name) => !byName.has(name));
-  if (unknown.length > 0) throw new Error(`所选工具不存在或已变化：${unknown.join(", ")}`);
+  if (unknown.length > 0) {
+    throw new LocalizedError("所选工具不存在或已变化：{tools}", { tools: unknown.join(", ") });
+  }
   return names.map((name) => byName.get(name) as ToolSchemaLike);
 }
 
@@ -252,7 +285,7 @@ export async function generateAutoGroups(
   request: AutoGroupRequest,
   timeoutMs = DEFAULT_AUTO_GROUP_TIMEOUT_MS,
 ): Promise<AutoGroupResult> {
-  if (request.tools.length === 0) throw new Error("当前没有可自动分组的工具");
+  if (request.tools.length === 0) throw new LocalizedError("当前没有可自动分组的工具");
   const customPrompt = normalizeCustomPrompt(request.prompt);
   const prompt = customPrompt ?? buildAutoGroupPrompt(request);
   const selection = validateSelection(request.selection ?? defaultModel.currentSelection());
@@ -260,10 +293,10 @@ export async function generateAutoGroups(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort("tool-manager auto grouping timed out"), effectiveTimeoutMs);
   try {
-    const text = await collectModelText(llm, selection, prompt, controller.signal);
+    const text = await collectModelText(llm, selection, prompt, controller.signal, request.locale);
     return parseAutoGroupResult(text, request.tools.map((tool) => tool.name), request.otherGroupNames);
   } catch (error) {
-    throw generationError(error, controller.signal, "自动分组", effectiveTimeoutMs);
+    throw generationError(error, controller.signal, translate(request.locale ?? "zh", "自动分组"), effectiveTimeoutMs);
   } finally {
     clearTimeout(timeout);
   }
@@ -313,47 +346,55 @@ export function parseAutoGroupResult(
   candidateNames: string[],
   otherGroupNames: string[],
 ): AutoGroupResult {
-  const parsed = parseJsonRecord(output, "模型返回的自动分组结果");
-  if (!Array.isArray(parsed.groups)) throw new Error("模型返回的自动分组结果缺少 groups 数组");
+  const parsed = parseJsonRecord(output, "auto-group");
+  if (!Array.isArray(parsed.groups)) throw new LocalizedError("模型返回的自动分组结果缺少 groups 数组");
   const candidates = new Set(candidateNames);
   const forbidden = new Set(otherGroupNames.map(normalizeComparableName));
   const groupNames = new Set<string>();
   const assigned = new Set<string>();
   const groups: AutoGroupSuggestion[] = [];
   for (const raw of parsed.groups) {
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("模型返回了格式无效的分组");
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new LocalizedError("模型返回了格式无效的分组");
+    }
     const record = raw as Record<string, unknown>;
     const name = typeof record.name === "string" ? normalizeWhitespace(record.name) : "";
     const description = typeof record.description === "string" ? normalizeWhitespace(record.description) : "";
-    if (!name || !description) throw new Error("模型返回了名称或描述为空的分组");
+    if (!name || !description) throw new LocalizedError("模型返回了名称或描述为空的分组");
     const comparable = normalizeComparableName(name);
-    if (forbidden.has(comparable)) throw new Error(`模型生成的名称“${name}”与现有分组重复`);
-    if (groupNames.has(comparable)) throw new Error(`模型生成了重复的分组名称“${name}”`);
+    if (forbidden.has(comparable)) throw new LocalizedError("模型生成的名称“{name}”与现有分组重复", { name });
+    if (groupNames.has(comparable)) throw new LocalizedError("模型生成了重复的分组名称“{name}”", { name });
     groupNames.add(comparable);
-    if (!Array.isArray(record.tools) || record.tools.length === 0) throw new Error(`分组“${name}”没有工具`);
+    if (!Array.isArray(record.tools) || record.tools.length === 0) {
+      throw new LocalizedError("分组“{name}”没有工具", { name });
+    }
     const names = record.tools.map((value) => {
-      if (typeof value !== "string" || !value.trim()) throw new Error(`分组“${name}”包含无效工具名`);
+      if (typeof value !== "string" || !value.trim()) {
+        throw new LocalizedError("分组“{name}”包含无效工具名", { name });
+      }
       return value.trim();
     });
-    if (new Set(names).size !== names.length) throw new Error(`分组“${name}”包含重复工具`);
+    if (new Set(names).size !== names.length) throw new LocalizedError("分组“{name}”包含重复工具", { name });
     for (const toolName of names) {
-      if (!candidates.has(toolName)) throw new Error(`模型返回了未知工具“${toolName}”`);
-      if (assigned.has(toolName)) throw new Error(`工具“${toolName}”被分到多个组`);
+      if (!candidates.has(toolName)) throw new LocalizedError("模型返回了未知工具“{tool}”", { tool: toolName });
+      if (assigned.has(toolName)) throw new LocalizedError("工具“{tool}”被分到多个组", { tool: toolName });
       assigned.add(toolName);
     }
     groups.push({ name, description, tools: names });
   }
-  if (groups.length === 0) throw new Error("模型没有生成任何有效分组，请手工分组或重试");
+  if (groups.length === 0) throw new LocalizedError("模型没有生成任何有效分组，请手工分组或重试");
   const declaredUngrouped = parsed.ungrouped === undefined ? [] : parsed.ungrouped;
-  if (!Array.isArray(declaredUngrouped)) throw new Error("模型返回的 ungrouped 不是数组");
+  if (!Array.isArray(declaredUngrouped)) throw new LocalizedError("模型返回的 ungrouped 不是数组");
   const ungrouped = declaredUngrouped.map((value) => {
-    if (typeof value !== "string" || !value.trim()) throw new Error("模型返回了无效的未分组工具名");
+    if (typeof value !== "string" || !value.trim()) {
+      throw new LocalizedError("模型返回了无效的未分组工具名");
+    }
     const name = value.trim();
-    if (!candidates.has(name)) throw new Error(`模型返回了未知工具“${name}”`);
-    if (assigned.has(name)) throw new Error(`工具“${name}”同时出现在分组和 ungrouped 中`);
+    if (!candidates.has(name)) throw new LocalizedError("模型返回了未知工具“{tool}”", { tool: name });
+    if (assigned.has(name)) throw new LocalizedError("工具“{tool}”同时出现在分组和 ungrouped 中", { tool: name });
     return name;
   });
-  if (new Set(ungrouped).size !== ungrouped.length) throw new Error("ungrouped 中包含重复工具");
+  if (new Set(ungrouped).size !== ungrouped.length) throw new LocalizedError("ungrouped 中包含重复工具");
   const seenUngrouped = new Set(ungrouped);
   for (const name of candidateNames) {
     if (!assigned.has(name) && !seenUngrouped.has(name)) ungrouped.push(name);
@@ -363,11 +404,11 @@ export function parseAutoGroupResult(
 
 export function parseGroupSuggestion(output: string): GroupSuggestion {
   const trimmed = output.trim();
-  if (!trimmed) throw new Error("模型没有返回名称和描述");
-  const record = parseJsonRecord(trimmed, "模型返回的分组建议");
+  if (!trimmed) throw new LocalizedError("模型没有返回名称和描述");
+  const record = parseJsonRecord(trimmed, "suggestion");
   const name = typeof record.name === "string" ? normalizeWhitespace(record.name) : "";
   const description = typeof record.description === "string" ? normalizeWhitespace(record.description) : "";
-  if (!name || !description) throw new Error("模型返回的名称或描述为空，请重试");
+  if (!name || !description) throw new LocalizedError("模型返回的名称或描述为空，请重试");
   return { name, description };
 }
 
@@ -376,6 +417,7 @@ async function collectModelText(
   selection: ModelSelectionLike,
   prompt: string,
   signal: AbortSignal,
+  locale: LocaleId = "zh",
 ): Promise<string> {
   const deltas = new Map<number, string>();
   const blocks = new Map<number, string>();
@@ -385,6 +427,10 @@ async function collectModelText(
   for await (const chunk of llm.stream({
     provider: selection.provider,
     model: selection.model,
+    // No DSH Session exists for utility generation, but a request without a
+    // routing key is rejected by some routes and misses prompt-cache affinity
+    // on others. The key is stable so every attempt lands on the same route.
+    sessionId: GENERATION_SESSION_ID,
     ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
     messages: [{
       id: messageId,
@@ -392,7 +438,7 @@ async function collectModelText(
       content: [{ type: "text", text: prompt }],
       source: { kind: "plugin", plugin: "dsh-tool-manager" },
     }],
-    system: "你是工具目录编辑助手。严格按用户要求只返回 JSON。",
+    system: translate(locale, "你是工具目录编辑助手。严格按用户要求只返回 JSON。"),
     temperature: 0.2,
     signal,
   })) {
@@ -409,10 +455,12 @@ async function collectModelText(
       terminal = chunk;
     }
   }
-  if (sawToolCall) throw new Error("模型返回了工具调用而不是分组建议，请重试");
-  if (!terminal) throw new Error("模型响应未正常结束，请重试");
+  if (sawToolCall) throw new LocalizedError("模型返回了工具调用而不是分组建议，请重试");
+  if (!terminal) throw new LocalizedError("模型响应未正常结束，请重试");
   if (terminal.reason?.kind === "error" || terminal.reason?.kind === "aborted") {
-    throw new Error(terminal.reason.failure?.message || "模型生成失败，请重试");
+    throw terminal.reason.failure?.message
+      ? new Error(terminal.reason.failure.message)
+      : new LocalizedError("模型生成失败，请重试");
   }
   const source = blocks.size > 0 ? blocks : deltas;
   return [...source.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).join("");
@@ -437,10 +485,13 @@ function generationError(
   timeoutMs: number,
 ): Error {
   if (signal.aborted) {
-    return new Error(`${operation}等待模型响应超过 ${Math.round(timeoutMs / 1_000)} 秒，请重试或增加超时时间。`);
+    return new LocalizedError("{operation}等待模型响应超过 {seconds} 秒，请重试或增加超时时间。", {
+      operation,
+      seconds: Math.round(timeoutMs / 1_000),
+    });
   }
   if (error instanceof Error && (error.name === "AbortError" || /operation was aborted/i.test(error.message))) {
-    return new Error(`${operation}被模型服务中止，请重试。`);
+    return new LocalizedError("{operation}被模型服务中止，请重试。", { operation });
   }
   return error instanceof Error ? error : new Error(String(error));
 }
@@ -448,21 +499,25 @@ function generationError(
 function validateSelection(selection: ModelSelectionLike | undefined): ModelSelectionLike {
   if (!selection || typeof selection.provider !== "string" || !selection.provider.trim()
     || typeof selection.model !== "string" || !selection.model.trim()) {
-    throw new Error("当前没有配置默认模型，无法自动生成");
+    throw new LocalizedError("当前没有配置默认模型，无法自动生成");
   }
   return selection;
 }
 
-function parseJsonRecord(output: string, label: string): Record<string, unknown> {
+function parseJsonRecord(output: string, kind: "auto-group" | "suggestion"): Record<string, unknown> {
   const candidate = unwrapJson(output.trim());
   let parsed: unknown;
   try {
     parsed = JSON.parse(candidate);
   } catch {
-    throw new Error(`${label}不是有效 JSON，请重试`);
+    throw new LocalizedError(kind === "auto-group"
+      ? "模型返回的自动分组结果不是有效 JSON，请重试"
+      : "模型返回的分组建议不是有效 JSON，请重试");
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`${label}格式无效`);
+    throw new LocalizedError(kind === "auto-group"
+      ? "模型返回的自动分组结果格式无效"
+      : "模型返回的分组建议格式无效");
   }
   return parsed as Record<string, unknown>;
 }

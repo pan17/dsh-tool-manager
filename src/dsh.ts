@@ -119,6 +119,15 @@ export interface LlmRuntimeLike {
     provider: string;
     model: string;
     reasoningEffort?: string;
+    /**
+     * Stable routing key for the request.
+     *
+     * A Session's loop stamps its own id. An auxiliary caller has no Session,
+     * but some routes reject a request that carries no key at all (OpenCode Go
+     * answers `400 MissingSessionID`) and others use it for prompt-cache
+     * affinity, so such a caller must supply its own opaque value.
+     */
+    sessionId?: string;
     messages: unknown[];
     system?: string;
     temperature?: number;

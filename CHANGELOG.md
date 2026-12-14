@@ -3,6 +3,17 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.0] - 2026-12-14
+
+### Added
+
+- 新增界面国际化（issue #18）：设置页、帮助提示与通知横幅跟随 DSH「设置 → 通用 → Language」切换，支持中文、English、Русский。客户端在 `tool-manager` 命名空间注册三份字典，以中文原文为 key，`tr()` 优先使用 Host 的 locale 服务，未安装时回退中文；`settings.section` 与 `shell.overlay` 都声明 `locale` 并使用 thunk label，切换语言后无需重载插件。所有文案在渲染时翻译，不在模块加载时求值，因此长帮助文本与提示框也会跟着切换；locale 绑定与字典注册各自走 `ctx.effect` 的清理函数，插件卸载后不会继续用旧服务翻译，重复注册同一命名空间时只记日志而不阻断页面挂载。自动命名 / 自动分组的默认提示词会按当前语言要求模型生成同语言的组名与描述。Host 新增 `src/i18n.ts`：生成错误、超时 / 中止提示和两条注册表通知按请求的 `Accept-Language` 返回对应语言；通知对象额外携带 `messageKey` / `params`，WebUI 用当前语言渲染，因此已存在的横幅也会跟随切换。新增 `locale/ru.json` 市场元数据与 `tests/i18n.test.mjs`。
+- 新增英文 README（`README.en.md`）与英文界面截图 `docs/images/tool-manager-en.png`，两份 README 顶部互相链接。
+
+### Fixed
+
+- 修复自动命名 / 自动分组在需要会话路由的 Provider 上必然 400 的问题（issue #17）：`collectModelText()` 调 `llm.stream()` 时现在会带上稳定的 `sessionId`。插件发起的生成请求没有真实 DSH 会话，而 OpenCode Go 这类网关缺少会话路由键会直接返回 `400 MissingSessionID`，OpenAI 系也会用它做 `prompt_cache_key` 路由；此前同一个模型在正常对话里可用、在插件里必然失败。该键固定且不透明，重试、重复生成和 Host 重启后都保持不变，因此同一路由的多次生成仍落在同一后端与同一段提示缓存上。
+
 ## [1.7.1] - 2026-12-14
 
 ### Fixed

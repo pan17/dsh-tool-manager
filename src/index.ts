@@ -13,6 +13,7 @@ import type {
 import { asRecord, resolvePresets, schemasForPreset } from "./dsh.js";
 import { CompositionWatch } from "./composition-watch.js";
 import { ToolManagerConfigStore } from "./config.js";
+import { LocalizedError, fillParams, localizeError, requestLocale, translate } from "./i18n.js";
 import {
   groupPolicyIssues,
   matchesAnyPattern,
@@ -53,6 +54,7 @@ export const inject = ["agentPresets", "agents", "tools", "systemPrompt"];
 
 interface HttpRequest extends NodeJS.ReadableStream {
   method?: string;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 interface HttpResponse {
@@ -474,14 +476,15 @@ export function apply(ctx: unknown): void {
     onReloaded: (agent, presetId) => {
       // Re-attaching happens on the Session's next step; this only makes the
       // reader aware early, and is dropped again once a repair succeeds.
+      const messageKey = "agent preset 注册表刚被重载：会话「{session}」的 preset {preset} 绑定失效，插件会在该会话下一次对话前自动重新挂载（不需要重启）。如果下一步工具仍然缺失，这里会出现一条需要重启 DSH 的提示。";
+      const params = { session: agent.id ?? "—", preset: presetId };
       notices.add({
         kind: "reloading",
         ...(agent.id === undefined ? {} : { sessionId: agent.id }),
         presetId,
-        message:
-          `agent preset 注册表刚被重载：会话「${agent.id ?? "未知"}」的 preset ${presetId} 绑定失效，` +
-          "插件会在该会话下一次对话前自动重新挂载（不需要重启）。" +
-          "如果下一步工具仍然缺失，这里会出现一条需要重启 DSH 的提示。",
+        message: fillParams(messageKey, params),
+        messageKey,
+        params,
       });
     },
     warn: (message) => warn(context, message),
@@ -621,18 +624,22 @@ export function apply(ctx: unknown): void {
       kind: "exact",
       path: "/tool-manager/api/models",
       handler: (req, res) => {
+        const locale = requestLocale(req);
         if (String(req.method ?? "GET").toUpperCase() !== "GET") {
           sendJson(res, 405, { ok: false, message: "method not allowed" });
           return;
         }
         const llm = context.get<LlmRuntimeLike>("llm");
         if (!llm || typeof llm.listProviders !== "function" || typeof llm.listModels !== "function") {
-          sendJson(res, 503, { ok: false, message: "当前 DSH 不提供模型目录，无法列出可选模型。" });
+          sendJson(res, 503, {
+            ok: false,
+            message: translate(locale, "当前 DSH 不提供模型目录，无法列出可选模型。"),
+          });
           return;
         }
         void readModelCatalog(llm).then(
           (catalog) => sendJson(res, 200, catalog),
-          (error) => sendJson(res, 500, { ok: false, message: errorMessage(error) }),
+          (error) => sendJson(res, 500, { ok: false, message: localizeError(error, locale) }),
         );
       },
     });
@@ -646,12 +653,13 @@ export function apply(ctx: unknown): void {
           return;
         }
         void (async () => {
+          const locale = requestLocale(req);
           const live = services();
           if (!live) throw new Error(SERVICE_RELOADING);
           const llm = context.get<LlmRuntimeLike>("llm");
           const defaultModel = context.get<AgentDefaultModelLike>("agentDefaultModel");
           if (!llm || !defaultModel) {
-            throw new Error("当前 DSH 没有可用的默认模型服务，无法自动生成");
+            throw new LocalizedError("当前 DSH 没有可用的默认模型服务，无法自动生成");
           }
           const body = asRecord(await readJsonBody(req));
           const presetId = typeof body?.presetId === "string" ? body.presetId.trim() : "";
@@ -672,18 +680,19 @@ export function apply(ctx: unknown): void {
             ? undefined
             : validateGenerationTimeout(body.timeoutMs);
           const prompt = normalizeCustomPrompt(body?.prompt);
-          if (body?.prompt !== undefined && prompt === undefined) throw new Error("提示词不能为空");
-          const resolved = await resolveGenerationSelection(llm, defaultModel, generationChoiceOf(body));
+          if (body?.prompt !== undefined && prompt === undefined) throw new LocalizedError("提示词不能为空");
+          const resolved = await resolveGenerationSelection(llm, defaultModel, generationChoiceOf(body), locale);
           const suggestion = await generateGroupSuggestion(llm, defaultModel, {
             tools: selected,
             otherGroupNames,
             prompt,
             selection: resolved.selection,
+            locale,
           }, timeoutMs);
           return resolved.notice ? { ...suggestion, modelNotice: resolved.notice } : suggestion;
         })().then(
           (suggestion) => sendJson(res, 200, suggestion),
-          (error) => sendJson(res, 400, { ok: false, message: errorMessage(error) }),
+          (error) => sendJson(res, 400, { ok: false, message: localizeError(error, requestLocale(req)) }),
         );
       },
     });
@@ -697,12 +706,13 @@ export function apply(ctx: unknown): void {
           return;
         }
         void (async () => {
+          const locale = requestLocale(req);
           const live = services();
           if (!live) throw new Error(SERVICE_RELOADING);
           const llm = context.get<LlmRuntimeLike>("llm");
           const defaultModel = context.get<AgentDefaultModelLike>("agentDefaultModel");
           if (!llm || !defaultModel) {
-            throw new Error("当前 DSH 没有可用的默认模型服务，无法自动分组");
+            throw new LocalizedError("当前 DSH 没有可用的默认模型服务，无法自动分组");
           }
           const body = asRecord(await readJsonBody(req));
           const presetId = typeof body?.presetId === "string" ? body.presetId.trim() : "";
@@ -723,18 +733,19 @@ export function apply(ctx: unknown): void {
             ? undefined
             : validateGenerationTimeout(body.timeoutMs);
           const prompt = normalizeCustomPrompt(body?.prompt);
-          if (body?.prompt !== undefined && prompt === undefined) throw new Error("提示词不能为空");
-          const resolved = await resolveGenerationSelection(llm, defaultModel, generationChoiceOf(body));
+          if (body?.prompt !== undefined && prompt === undefined) throw new LocalizedError("提示词不能为空");
+          const resolved = await resolveGenerationSelection(llm, defaultModel, generationChoiceOf(body), locale);
           const result = await generateAutoGroups(llm, defaultModel, {
             tools: selected,
             otherGroupNames,
             prompt,
             selection: resolved.selection,
+            locale,
           }, timeoutMs);
           return resolved.notice ? { ...result, modelNotice: resolved.notice } : result;
         })().then(
           (result) => sendJson(res, 200, result),
-          (error) => sendJson(res, 400, { ok: false, message: errorMessage(error) }),
+          (error) => sendJson(res, 400, { ok: false, message: localizeError(error, requestLocale(req)) }),
         );
       },
     });
@@ -811,7 +822,7 @@ export function apply(ctx: unknown): void {
           return buildCurrentSnapshot();
         })().then(
           (snapshot) => sendJson(res, 200, snapshot),
-          (error) => sendJson(res, 400, { ok: false, message: errorMessage(error) }),
+          (error) => sendJson(res, 400, { ok: false, message: localizeError(error, requestLocale(req)) }),
         );
       },
     });
@@ -956,19 +967,33 @@ export async function assertNoEmptyGroups(
     const issues = groupPolicyIssues(policy, names);
     if (issues.disabledMembers.length > 0) {
       const issue = issues.disabledMembers[0]!;
-      throw new Error(
-        `Preset ${JSON.stringify(presetId)} has disabled tool ${JSON.stringify(issue.tool)} inside the patterns of group ${JSON.stringify(issue.groups[0])}. Preset-level disabled tools cannot overlap group patterns; remove the tool from the group or enable it globally.`,
+      throw new LocalizedError(
+        "Preset {preset} has disabled tool {tool} inside the patterns of group {group}. Preset-level disabled tools cannot overlap group patterns; remove the tool from the group or enable it globally.",
+        {
+          preset: JSON.stringify(presetId),
+          tool: JSON.stringify(issue.tool),
+          group: JSON.stringify(issue.groups[0]),
+        },
       );
     }
     if (issues.duplicateMembers.length > 0) {
       const issue = issues.duplicateMembers[0]!;
-      throw new Error(
-        `Preset ${JSON.stringify(presetId)} assigns tool ${JSON.stringify(issue.tool)} to multiple groups: ${issue.groups.map((name) => JSON.stringify(name)).join(", ")}. Each tool may belong to only one group.`,
+      throw new LocalizedError(
+        "Preset {preset} assigns tool {tool} to multiple groups: {groups}. Each tool may belong to only one group.",
+        {
+          preset: JSON.stringify(presetId),
+          tool: JSON.stringify(issue.tool),
+          groups: issue.groups.map((name) => JSON.stringify(name)).join(", "),
+        },
       );
     }
     if (issues.emptyGroups.length > 0) {
-      throw new Error(
-        `Preset ${JSON.stringify(presetId)} has empty tool groups: ${issues.emptyGroups.map((name) => JSON.stringify(name)).join(", ")}. Each group must contain at least one available tool.`,
+      throw new LocalizedError(
+        "Preset {preset} has empty tool groups: {groups}. Each group must contain at least one available tool.",
+        {
+          preset: JSON.stringify(presetId),
+          groups: issues.emptyGroups.map((name) => JSON.stringify(name)).join(", "),
+        },
       );
     }
   }

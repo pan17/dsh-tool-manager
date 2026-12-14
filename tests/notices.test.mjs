@@ -17,6 +17,20 @@ describe("user notices", () => {
     assert.equal(notices.list().length, 2);
   });
 
+  it("keeps the translatable key and its parameters", () => {
+    const notices = new UserNotices();
+    const notice = notices.add({
+      kind: "failed",
+      sessionId: "s1",
+      presetId: "standard",
+      message: "会话「s1」丢失了工具",
+      messageKey: "会话「{session}」丢失了工具",
+      params: { session: "s1" },
+    });
+    assert.equal(notice.messageKey, "会话「{session}」丢失了工具");
+    assert.deepEqual(notice.params, { session: "s1" });
+  });
+
   it("drops only the acknowledged ids", () => {
     const notices = new UserNotices();
     const first = notices.add({ kind: "failed", sessionId: "s1", presetId: "standard", message: "one" });

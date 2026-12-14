@@ -7,6 +7,7 @@ import type {
   ToolSchemaLike,
 } from "./dsh.js";
 import { presetForAgent, resolvePresets } from "./dsh.js";
+import { fillParams } from "./i18n.js";
 import {
   applyCatalogDecision,
   catalogEntriesFromGroups,
@@ -845,14 +846,18 @@ export class ToolPolicyRuntime {
       ?? this.repairs.boundPreset(state.agent);
     state.bindingNotice = true;
     const sessionId = state.agent.id;
+    const messageKey = "会话「{session}」在 agent preset 注册表重载后丢失了 preset {preset} 提供的工具，插件没能自动重新挂载（旧注册表的绑定句柄已随实例销毁，或该 preset 已不存在）。需要重启 DSH（托盘图标 →「退出 DeepSeek Harness」→ 重新打开）才能恢复这些工具；切换会话无效。";
+    const params = {
+      session: sessionId ?? "—",
+      preset: presetId ?? "—",
+    };
     this.onUserNotice?.({
       kind: "failed",
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(presetId === undefined ? {} : { presetId }),
-      message:
-        `会话「${sessionId ?? "未知"}」在 agent preset 注册表重载后丢失了 preset ${presetId ?? "（未知）"} 提供的工具，` +
-        "插件没能自动重新挂载（旧注册表的绑定句柄已随实例销毁，或该 preset 已不存在）。" +
-        "需要重启 DSH（托盘图标 →「退出 DeepSeek Harness」→ 重新打开）才能恢复这些工具；切换会话无效。",
+      message: fillParams(messageKey, params),
+      messageKey,
+      params,
     });
   }
 

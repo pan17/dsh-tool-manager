@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildAutoGroupPrompt,
   buildSuggestionPrompt,
+  GENERATION_SESSION_ID,
   generateAutoGroups,
   generateGroupSuggestion,
   normalizeCustomPrompt,
@@ -90,7 +91,28 @@ describe("tool-manager group suggestions", () => {
     assert.equal(options.provider, "deepseek");
     assert.equal(options.model, "chat");
     assert.equal(options.reasoningEffort, "low");
+    assert.equal(options.sessionId, GENERATION_SESSION_ID);
     assert.equal(options.tools, undefined);
+  });
+
+  it("carries one stable routing key on every generation request", async () => {
+    const seen = [];
+    const response = (text) => ({
+      async *stream(options) {
+        seen.push(options.sessionId);
+        yield { type: "text-delta", index: 0, text };
+        yield { type: "finish", reason: { kind: "stop" } };
+      },
+    });
+    const defaultModel = { currentSelection: () => ({ provider: "p", model: "m" }) };
+    await generateGroupSuggestion(response('{"name":"网络","description":"说明。"}'), defaultModel, {
+      tools: [tools[0]], otherGroupNames: [],
+    });
+    await generateAutoGroups(response('{"groups":[{"name":"网络","description":"说明。","tools":["web_search"]}],"ungrouped":[]}'), defaultModel, {
+      tools: [tools[0]], otherGroupNames: [],
+    });
+    assert.deepEqual(seen, [GENERATION_SESSION_ID, GENERATION_SESSION_ID]);
+    assert.ok(GENERATION_SESSION_ID.length > 0);
   });
 
   it("rejects duplicate names, tool calls, and terminal model errors", async () => {

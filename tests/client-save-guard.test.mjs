@@ -72,6 +72,13 @@ describe("errorPresetId", () => {
     );
   });
 
+  it("extracts a preset named with Russian guillemets", () => {
+    assert.equal(
+      client.errorPresetId("В группе «浏览器» Preset «cordis» нет доступных инструментов.", ids),
+      "cordis",
+    );
+  });
+
   it("ignores a quoted group or tool name that is not a preset id", () => {
     assert.equal(
       client.errorPresetId("Preset \u201cmissing\u201d has empty tool groups: \u201c\u7ec4\u201d.", ids),

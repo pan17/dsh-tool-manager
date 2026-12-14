@@ -23,6 +23,14 @@ export interface UserNotice {
   /** The preset it was running. */
   presetId?: string;
   message: string;
+  /**
+   * The untranslated message, when the client can translate it. The Host
+   * writes notices without knowing which locale the reader will use; the Web
+   * UI resolves this key against its own dictionaries. `message` stays as the
+   * Chinese fallback for older clients and logs.
+   */
+  messageKey?: string;
+  params?: Record<string, string | number>;
 }
 
 export interface UserNoticeInput {
@@ -30,6 +38,8 @@ export interface UserNoticeInput {
   sessionId?: string;
   presetId?: string;
   message: string;
+  messageKey?: string;
+  params?: Record<string, string | number>;
 }
 
 /** How many unacknowledged notices to keep before dropping the oldest. */
@@ -76,6 +86,8 @@ export class UserNotices {
       at: Date.now(),
       kind: input.kind,
       message: input.message,
+      ...(input.messageKey === undefined ? {} : { messageKey: input.messageKey }),
+      ...(input.params === undefined ? {} : { params: input.params }),
       ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
       ...(input.presetId === undefined ? {} : { presetId: input.presetId }),
     };
