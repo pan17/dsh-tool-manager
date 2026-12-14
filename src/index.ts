@@ -130,7 +130,7 @@ export class PresetSchemaProbe {
     const handle = await this.ensure(presets, presetId);
     if (!handle) return [];
     if (presets.composedPreset(handle.agent.ctx) !== presetId) {
-      await presets.recompose(handle.agent.ctx, presetId);
+      await this.selectPreset(presets, handle, presetId);
       // Dynamic preset plugins reconcile Agent-scoped registrations from the
       // tools/change event emitted by recompose(). Some disposals complete on
       // the next event-loop turn, so reading immediately can leak the previous
@@ -138,6 +138,35 @@ export class PresetSchemaProbe {
       await nextEventLoopTurn();
     }
     return handle.agent.ctx.get<ToolRuntimeLike>("tools")?.schemas(handle.agent) ?? [];
+  }
+
+  /**
+   * Move the probe Agent onto one Preset.
+   *
+   * `recompose()` changes the standing composition but records nothing, and a
+   * per-Agent tool provider that reconciles on `agent-preset/selected` — most
+   * notably `@deepseek-ai/dsh-cua`, which registers `cua_run_code` only for
+   * non-`ptc` Presets — never learns the probe changed Preset. `select()` is
+   * the same switch plus the Session event, so those providers re-register
+   * before the catalog is read. Older Hosts without `select()` keep the
+   * previous `recompose()` path.
+   */
+  private async selectPreset(
+    presets: AgentPresetsLike,
+    handle: AgentHandleLike,
+    presetId: string,
+  ): Promise<void> {
+    const select = presets.select;
+    if (typeof select === "function" && handle.agent.id !== undefined) {
+      try {
+        await select.call(presets, handle.agent, presetId);
+        return;
+      } catch {
+        // A probe that already started a turn cannot be selected; fall back to
+        // the composition switch below (it never happens for the fixed probe).
+      }
+    }
+    await presets.recompose(handle.agent.ctx, presetId);
   }
 
   /**
@@ -837,7 +866,14 @@ function livePresetSchemas(
   presetId: string,
 ): ToolSchemaLike[] | undefined {
   const agents = context.get<AgentRegistryLike>("agents");
-  const existing = agents?.list().find((agent) => presets.composedPreset(agent.ctx) === presetId);
+  // The probe is itself a live Agent, but its schema set is the catalog being
+  // built, not an independent observation. Treating it as live would make the
+  // first probe result permanent: every later page read would skip probing and
+  // serve the probe's (possibly stale or per-Agent-incomplete) tool list.
+  const existing = agents?.list().find((agent) => (
+    agent.id !== TOOL_MANAGER_PROBE_SESSION_ID
+    && presets.composedPreset(agent.ctx) === presetId
+  ));
   if (!existing) return undefined;
   return existing.ctx.get<ToolRuntimeLike>("tools")?.schemas(existing) ?? [];
 }

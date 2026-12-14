@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  createPresetCatalog,
   PresetSchemaProbe,
   TOOL_MANAGER_PROBE_SESSION_ID,
 } from "../dist/index.js";
@@ -15,6 +16,7 @@ function harness(options = {}) {
     resume: [],
     mount: [],
     recompose: [],
+    select: [],
     dispose: 0,
   };
   let currentPreset;
@@ -48,14 +50,22 @@ function harness(options = {}) {
       calls.mount.push(id);
       currentPreset = id;
     },
+    async select(_agent, id) {
+      calls.select.push(id);
+      return this.recompose(_agent.ctx, id);
+    },
     async recompose(_ctx, id) {
       calls.recompose.push(id);
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      if (options.recomposeGate) await options.recomposeGate(id);
-      currentPreset = id;
-      active -= 1;
+      return selectPreset(id);
     },
+  };
+  const selectPreset = async (id) => {
+    options.onSelect?.(id);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    if (options.recomposeGate) await options.recomposeGate(id);
+    currentPreset = id;
+    active -= 1;
   };
   const agents = {
     list() {
@@ -97,6 +107,49 @@ function harness(options = {}) {
 }
 
 describe("single persistent Preset schema probe", () => {
+  it("does not mistake the hidden probe Agent for a live Preset session", async () => {
+    const probeAgent = {
+      id: TOOL_MANAGER_PROBE_SESSION_ID,
+      ctx: {
+        get() {
+          return { schemas: () => [schema("stale-probe-tool")] };
+        },
+      },
+    };
+    const context = {
+      get(name) {
+        if (name === "agents") return { list: () => [probeAgent] };
+        return undefined;
+      },
+    };
+    const presets = {
+      composedPreset: () => "standard",
+      async compositionInventory() {
+        return [{ id: "standard", isDefault: true }];
+      },
+    };
+    let inspected = 0;
+    const catalog = createPresetCatalog({
+      context,
+      presets,
+      probe: {
+        async inspect() {
+          inspected += 1;
+          return [schema("fresh-probe-tool")];
+        },
+      },
+      defaultPreset: { async ensure() {} },
+      observed: () => [],
+    });
+
+    await catalog.ensure("standard");
+    assert.equal(inspected, 1);
+    assert.deepEqual(
+      catalog.schemasFor("standard").map((item) => item.name),
+      ["fresh-probe-tool"],
+    );
+  });
+
   it("creates one fixed hidden Session and reuses it across Presets", async () => {
     const h = harness();
 
@@ -144,6 +197,25 @@ describe("single persistent Preset schema probe", () => {
 
     await h.probe.inspect("standard");
     assert.deepEqual((await h.probe.inspect("minimal")).map((item) => item.name), ["pwsh"]);
+
+    await h.probe.dispose();
+  });
+
+  it("records the Preset selection so per-Agent providers resync before the read", async () => {
+    let visible = [schema("cua")];
+    const h = harness({
+      schemas: () => visible,
+      onSelect: (id) => {
+        if (id === "standard") visible = [schema("cua_run_code")];
+      },
+    });
+
+    assert.deepEqual((await h.probe.inspect("ptc")).map((item) => item.name), ["cua"]);
+    assert.deepEqual(
+      (await h.probe.inspect("standard")).map((item) => item.name),
+      ["cua_run_code"],
+    );
+    assert.deepEqual(h.calls.select, ["standard"]);
 
     await h.probe.dispose();
   });

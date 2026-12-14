@@ -3,6 +3,14 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.7.1] - 2026-12-14
+
+### Fixed
+
+- 修复仅在 Agent 自身作用域注册、且按 `agent-preset/selected` 重新同步的工具在冷 Preset 目录中不显示的问题。`@deepseek-ai/dsh-cua` 的 `cua_run_code` 是典型例子：它只注册在非 `ptc` Preset 的 Agent 上，而 `ptc` Preset 注册的是原始 `cua`；此前 `standard` 等没有实时会话的 Preset 页面看不到它。
+  - 探测 Agent 本身也是 `agents.list()` 中的一个 Agent，不再被 `livePresetSchemas()` 当作“该 Preset 的实时会话”而短路后续探测。
+  - 探测 Agent 切换 Preset 时优先调用 `agentPresets.select()`（会写入 `agent-preset/selected` 并触发监听该事件的插件重新同步），旧 Host 仍回退到 `recompose()`。
+
 ## [1.7.0] - 2026-12-14
 
 ### Changed

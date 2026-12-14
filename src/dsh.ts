@@ -163,6 +163,12 @@ export interface AgentPresetsLike {
   acquireScope(id?: string): Promise<PresetScopeLease>;
   mount(agentCtx: ContextLike, id: string): Promise<unknown>;
   recompose(agentCtx: ContextLike, id: string): Promise<unknown>;
+  /**
+   * Switch an unpublished Agent to a Preset and record the choice in its
+   * Session log. Present on DSH releases whose registry accepts a blank-Session
+   * selection; absent on older Hosts, where {@link recompose} is the only path.
+   */
+  select?(agent: AgentLike, id: string): Promise<unknown>;
 }
 
 /**
