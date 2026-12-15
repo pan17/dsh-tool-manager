@@ -1,5 +1,5 @@
 /**
- * Which tools a `tool:*` prompt section introduces, learned from registration.
+ * Which tools a prompt section introduces, learned from registration.
  *
  * DSH's prompt sections carry no "this section describes these tools"
  * metadata (`PromptSection` is name/order/text/interpolate/complete), and
@@ -66,11 +66,16 @@ interface SectionServiceLike {
 }
 
 /** The tool registration surface this module observes. */
+interface ToolLayerLike {
+  readonly tools?: NamedEntriesLike;
+  names?(): Iterable<string>;
+}
+
 interface ToolServiceLike {
   register(definition: { name: string; [key: string]: unknown }, ...rest: unknown[]): unknown;
   readonly layers?: {
-    readonly global?: { readonly tools?: NamedEntriesLike };
-    readonly scoped?: Map<object, { readonly tools?: NamedEntriesLike }>;
+    readonly global?: ToolLayerLike;
+    readonly scoped?: Map<object, ToolLayerLike>;
   };
 }
 
@@ -238,7 +243,7 @@ export class PromptToolAffinity {
    * The tools registered by the fibers that registered `sectionName`, plus any
    * exact tool family recovered from that section's pre-mounted plugin.
    *
-   * @param sectionName - full prompt-section name, e.g. `tool:jobs`.
+   * @param sectionName - full prompt-section name, e.g. `tool:jobs` or `team:policy`.
    * @returns `owned: false` when no registering fiber or tool declaration was
    *   observed, which the caller must treat as "not a tool family" rather than
    *   "empty family".
@@ -368,15 +373,35 @@ function signatureOf(names: readonly string[]): string {
   return [...names].sort().join("\0");
 }
 
-/** Names of every tool in the global and scoped tool layers. */
+/**
+ * Names of every tool in the global and scoped tool layers.
+ *
+ * `tools` covers direct registrations. `names()` also walks every inclusion's
+ * unscoped entries: DSH 0.3 plugins such as dsh-tool-agent-team register
+ * their tools in an `AgentToolRegistry` and attach it with `ctx.tools.include`,
+ * so neither `layers.global.tools` nor a wrapped `ctx.tools.register` call
+ * knows their names. The layer's own `names()` is the complete inventory and
+ * preserves the same fiber recovery for those included tools.
+ */
 function collectToolNames(tools: unknown): string[] {
   const layers = (tools as ToolServiceLike | undefined)?.layers;
   const names = new Set<string>();
-  addNames(names, layers?.global?.tools);
+  addToolNames(names, layers?.global);
   if (layers?.scoped !== undefined) {
-    for (const layer of layers.scoped.values()) addNames(names, layer.tools);
+    for (const layer of layers.scoped.values()) addToolNames(names, layer);
   }
   return [...names];
+}
+
+function addToolNames(target: Set<string>, layer: ToolLayerLike | undefined): void {
+  if (layer === undefined) return;
+  addNames(target, layer.tools);
+  if (typeof layer.names !== "function") return;
+  try {
+    for (const name of layer.names()) target.add(name);
+  } catch {
+    // A layer whose inclusion cannot be enumerated still contributes its direct registrations.
+  }
 }
 
 function addNames(target: Set<string>, entries: NamedEntriesLike | undefined): void {
@@ -595,7 +620,6 @@ function escapeRegExp(value: string): string {
 
 /** Record an exact set of members recovered from a pre-mounted plugin. */
 function rememberLearned(sectionName: string, tools: Iterable<string>): void {
-  if (!sectionName.startsWith("tool:")) return;
   const state = store();
   let members = state.learnedSectionTools.get(sectionName);
   if (members === undefined) {

@@ -204,6 +204,44 @@ export function resolvePresets(source: AgentPresetsSource): AgentPresetsLike | u
 }
 
 /**
+ * Symbol Cordis uses to expose the target behind a traceable service Proxy.
+ * (`createTraceable()` answers `Symbol.for("cordis.original")` with `target`.)
+ */
+const CORDIS_ORIGINAL = Symbol.for("cordis.original");
+
+/**
+ * The stable service object behind any Cordis traceable proxy layers.
+ *
+ * Cordis's `ReflectService.get()` wraps a service in a fresh Proxy on every
+ * read, so two references to the same service instance are never `===` equal.
+ * The proxy exposes its target through `Symbol.for("cordis.original")`;
+ * follow those links (there can be a layer per context handler) until the
+ * underlying object is reached.
+ */
+export function serviceIdentity(service: unknown): unknown {
+  let current = service;
+  const seen = new Set<unknown>();
+  while (current !== null && (typeof current === "object" || typeof current === "function")) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    let next: unknown;
+    try {
+      next = (current as Record<symbol, unknown>)[CORDIS_ORIGINAL];
+    } catch {
+      next = undefined;
+    }
+    if (next === undefined || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/** Whether two service references stand for the same underlying service instance. */
+export function sameService(left: unknown, right: unknown): boolean {
+  return serviceIdentity(left) === serviceIdentity(right);
+}
+
+/**
  * The preset a Session runs, according to the Session log.
  *
  * Answers even when the live registry holds no binding for the Agent: the log

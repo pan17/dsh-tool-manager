@@ -6,7 +6,7 @@ import type {
   ToolRuntimeLike,
   ToolSchemaLike,
 } from "./dsh.js";
-import { presetForAgent, resolvePresets } from "./dsh.js";
+import { presetForAgent, resolvePresets, sameService } from "./dsh.js";
 import { fillParams } from "./i18n.js";
 import {
   applyCatalogDecision,
@@ -85,6 +85,8 @@ interface AgentState {
 export class ToolPolicyRuntime {
   private settings: ToolManagerSettings;
   private readonly states = new Map<AgentLike, AgentState>();
+  /** States whose baseline is already being synchronized higher on this stack. */
+  private readonly syncingBaselines = new Set<AgentState>();
   private readonly observedSchemas = new Map<string, Map<string, ToolSchemaLike>>();
   /** Re-attaches Sessions to a registry instance that replaced their own. */
   private readonly repairs: PresetBindingRepair;
@@ -223,6 +225,12 @@ export class ToolPolicyRuntime {
 
   private install(agent: AgentLike): void {
     if (this.states.has(agent)) return;
+    // The probe Agent only exists to read a preset's full composed tool
+    // surface for the settings catalog; it never runs a model turn. It must
+    // not receive this preset's restrict() or guard, or the probe would only
+    // see its own restricted view and silently lose every include() tool
+    // (dsh-browser-cdp registers its bcdp_* tools that way).
+    if (agent.id === TOOL_MANAGER_PROBE_SESSION_ID) return;
     if (!agent.ctx.get("tools")) return;
 
     const baselineSchemas = this.inheritedSchemas(agent);
@@ -321,7 +329,7 @@ export class ToolPolicyRuntime {
    * the retired instance would describe tools no live preset owns.
    */
   private retain(presets: AgentPresetsLike): void {
-    if (this.presetsInstance === presets) return;
+    if (sameService(this.presetsInstance, presets)) return;
     this.presetsInstance = presets;
     this.observedSchemas.clear();
   }
@@ -409,7 +417,66 @@ export class ToolPolicyRuntime {
   }
 
   observedSchemasFor(presetId: string): ToolSchemaLike[] {
-    return [...(this.observedSchemas.get(presetId)?.values() ?? [])];
+    const merged = new Map<string, ToolSchemaLike>();
+    for (const schema of this.observedSchemas.get(presetId)?.values() ?? []) {
+      merged.set(schema.name, schema);
+    }
+    // A fresh Session's baseline may have been read before its per-Agent
+    // plugins registered their tools (tool-manager listens to agent/created
+    // before some of them). Merge the live baseline as a fallback so those
+    // tools still reach the settings catalog. The live baseline wins over the
+    // historical observation for the same name.
+    const presets = resolvePresets(this.presets);
+    const agents = this.ctx.get<{ list(): AgentLike[] }>("agents")?.list() ?? [];
+    for (const agent of agents) {
+      if (agent.id === TOOL_MANAGER_PROBE_SESSION_ID) continue;
+      let composed: string | undefined;
+      try {
+        composed = presets?.composedPreset(agent.ctx);
+      } catch {
+        composed = undefined;
+      }
+      if (composed !== presetId) continue;
+      const state = this.states.get(agent);
+      if (!state) continue;
+      try {
+        this.syncBaseline(state);
+      } catch {
+        // best effort: a stale baseline is still better than no catalog
+      }
+      for (const schema of state.baselineSchemas) merged.set(schema.name, schema);
+    }
+    // The settings catalog describes the tool inventory that CAN be configured,
+    // not the subset one session currently lets through. 0.3 plugins such as
+    // dsh-browser-cdp put their tools into an AgentToolRegistry: its scoped
+    // read is the per-Agent `added` set and shrinks when a setting such as
+    // `toolInjection` flips to `lazy`. Its unscoped read is still the complete
+    // registered inventory, so merge that inventory into the catalog as well.
+    // Otherwise toggling lazy/always makes the setting page lose every tool
+    // that is temporarily not injected (and it cannot be grouped back).
+    const hostTools = this.ctx.get<ToolRuntimeLike>("tools");
+    try {
+      for (const schema of hostTools?.schemas() ?? []) merged.set(schema.name, schema);
+    } catch {
+      // Fall through to the name-only inventory below.
+    }
+    try {
+      // The unscoped read needs a deployment root on some Hosts. `names()` is
+      // the root-independent inventory (registrations plus every inclusion's
+      // unscoped entries), so use its names as a schema-less fallback: the
+      // page only needs names to keep a group from resolving to zero members.
+      const names = (hostTools as unknown as {
+        names?: (scope?: unknown) => { known?: Iterable<string> };
+      })?.names?.(undefined)?.known;
+      for (const name of names ?? []) {
+        if (typeof name === "string" && !merged.has(name)) {
+          merged.set(name, { name, description: "", parameters: {} });
+        }
+      }
+    } catch {
+      // A Host whose inventory is unavailable keeps the observation-only catalog.
+    }
+    return [...merged.values()];
   }
 
   private installLocalPolicy(state: AgentState): void {
@@ -494,6 +561,12 @@ export class ToolPolicyRuntime {
   private refreshAllBaselines(): void {
     this.mutating = true;
     try {
+      // A `tools/change` refresh is the settled account of what this Host
+      // currently offers. Drop the historical observation cache here: unlike
+      // `syncBaseline`'s growth-only check, this path may adopt a shrink (a
+      // plugin was disabled/unloaded), and keeping its old schemas would leave
+      // vanished tools in the settings catalog forever.
+      this.observedSchemas.clear();
       for (const state of this.states.values()) {
         state.restriction?.();
         state.restriction = undefined;
@@ -532,6 +605,21 @@ export class ToolPolicyRuntime {
    * @returns whether the baseline changed.
    */
   private syncBaseline(state: AgentState): boolean {
+    // A tool definition's description getter may read the tool surface while
+    // schemas() projects it (e.g. dsh-gitbash-shell's bash tool). That read
+    // enters the getAll() compatibility wrapper -> beforeRead -> syncBaseline
+    // again. Let the outer call finish the projection; a re-entrant call
+    // must be a no-op or the two frames recurse without bound (issue #20).
+    if (this.syncingBaselines.has(state)) return false;
+    this.syncingBaselines.add(state);
+    try {
+      return this.syncBaselineInner(state);
+    } finally {
+      this.syncingBaselines.delete(state);
+    }
+  }
+
+  private syncBaselineInner(state: AgentState): boolean {
     const scopedTools = state.agent.ctx.get<ToolRuntimeLike>("tools");
     // A missing service is a reload window, not an empty tool set.
     if (!scopedTools) return false;
@@ -1498,6 +1586,11 @@ interface SectionOwnership {
  *   covering every `mcp__<server>__*` tool it registered;
  * - `mcp-resource-servers` — `@deepseek-ai/dsh-mcp-resources` hint for the
  *   shared resource tools above.
+ * - any section a plugin registers alongside its own tools — including
+ *   non-`tool:` names such as `team:policy` from `@deepseek-ai/dsh-tool-agent-team`,
+ *   whose four `team_task_*` tools live in an included `AgentToolRegistry`.
+ *   The registration-identity lookup above also reads the layer's complete
+ *   inventory, so these included tools are attributed without a name table.
  *
  * Membership is read from the baseline *and* from the preset policy. A child
  * Agent can start with a tool surface already narrowed by an upstream
@@ -1563,18 +1656,29 @@ function sectionToolOwners(
     }
     return { names: [...members] };
   }
-  if (!name.startsWith("tool:")) return undefined;
-  const label = name.slice("tool:".length);
-  const known = new Set([...registeredNames, ...declaredToolNames(policy)]);
-  // A real tool name always wins: `tool:<tool>` describes exactly that tool.
-  if (known.has(label)) return { names: [label] };
+  if (name.startsWith("tool:")) {
+    const label = name.slice("tool:".length);
+    const known = new Set([...registeredNames, ...declaredToolNames(policy)]);
+    // A real tool name always wins: `tool:<tool>` describes exactly that tool.
+    if (known.has(label)) return { names: [label] };
+    const family = affinity?.lookup(name);
+    if (family !== undefined && family.owned && family.tools.length > 0) {
+      return { names: family.tools };
+    }
+    // Unknown family: keep today's behavior, where the policy's own literal and
+    // wildcard declarations still decide whether the label is folded.
+    return { names: [label] };
+  }
+  // A section need not be named `tool:*` to be tool guidance. If the live
+  // registration identity attributes it to tools its plugin declared (for
+  // example dsh-tool-agent-team's `team:policy` via an included
+  // AgentToolRegistry), it belongs to that family just like the named ones.
+  // Without such structural evidence it stays a prose section and is kept.
   const family = affinity?.lookup(name);
   if (family !== undefined && family.owned && family.tools.length > 0) {
     return { names: family.tools };
   }
-  // Unknown family: keep today's behavior, where the policy's own literal and
-  // wildcard declarations still decide whether the label is folded.
-  return { names: [label] };
+  return undefined;
 }
 
 /** The `mcp__<server>__` tool-name prefix an `mcp:<server>` section covers. */

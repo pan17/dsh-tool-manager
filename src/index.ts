@@ -10,7 +10,7 @@ import type {
   ToolRuntimeLike,
   ToolSchemaLike,
 } from "./dsh.js";
-import { asRecord, resolvePresets, schemasForPreset } from "./dsh.js";
+import { asRecord, resolvePresets, sameService, schemasForPreset } from "./dsh.js";
 import { CompositionWatch } from "./composition-watch.js";
 import { ToolManagerConfigStore } from "./config.js";
 import { LocalizedError, fillParams, localizeError, requestLocale, translate } from "./i18n.js";
@@ -180,7 +180,7 @@ export class PresetSchemaProbe {
    * against the new instance is what re-binds it.
    */
   private async rebind(presets: AgentPresetsLike): Promise<void> {
-    if (this.boundTo === presets) return;
+    if (sameService(this.boundTo, presets)) return;
     this.boundTo = presets;
     const handle = this.handle;
     this.handle = undefined;
@@ -291,8 +291,8 @@ export class DefaultPresetMount {
     // Readiness is per registry instance. DSH replaces the instance when the
     // registry node reloads, and the new one owns none of the standing
     // compositions the retired one was measured on.
-    if (this.readyOn === presets) return;
-    if (this.attempt?.presets === presets) return this.attempt.task;
+    if (sameService(this.readyOn, presets)) return;
+    if (this.attempt && sameService(this.attempt.presets, presets)) return this.attempt.task;
     const attempt = { presets, task: this.compose(presets) };
     this.attempt = attempt;
     try {
@@ -351,6 +351,24 @@ export function createPresetCatalog(options: PresetCatalogOptions): PresetCatalo
   const catalogedSchemas = new Map<string, ToolSchemaLike[]>();
   const pendingCatalogs = new Map<string, Promise<ToolSchemaLike[]>>();
   let instance: AgentPresetsLike | undefined;
+  let resetQueued = false;
+
+  // The accumulated catalog is a union so a transient short sample cannot
+  // make a real tool flip between present and orphaned. That union must,
+  // however, be re-established after the Host settles a `tools/change`: an
+  // unloaded plugin (dsh-browser-cdp, for example) leaves no live way to see
+  // its tools again, and the old entries would otherwise stay in 工具管理.
+  // Defer to the next turn, after the runtime's own baseline refresh.
+  const queueCatalogReset = (): void => {
+    if (resetQueued) return;
+    resetQueued = true;
+    setImmediate(() => {
+      resetQueued = false;
+      catalogedSchemas.clear();
+      pendingCatalogs.clear();
+    });
+  };
+  options.context.on?.("tools/change", queueCatalogReset);
 
   /**
    * Read the live registry, dropping what the retired instance taught us.
@@ -361,7 +379,7 @@ export function createPresetCatalog(options: PresetCatalogOptions): PresetCatalo
    */
   const readPresets = (): AgentPresetsLike | undefined => {
     const next = resolvePresets(presets);
-    if (next === instance) return next;
+    if (sameService(next, instance)) return next;
     instance = next;
     catalogedSchemas.clear();
     pendingCatalogs.clear();
@@ -602,7 +620,7 @@ export function apply(ctx: unknown): void {
           // may come back first. A page opened in that gap would otherwise show
           // "no Agent Preset" until the user reloaded it by hand.
           const instance = services()?.presets;
-          if (snapshot.presets.length === 0 && instance !== undefined && instance !== rosterSettled) {
+          if (snapshot.presets.length === 0 && instance !== undefined && !sameService(instance, rosterSettled)) {
             for (let waited = 0; waited < ROSTER_SETTLE_MS; waited += ROSTER_POLL_MS) {
               await delay(ROSTER_POLL_MS);
               if (!services()) break;

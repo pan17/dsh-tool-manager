@@ -1,5 +1,9 @@
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { PromptToolAffinity, resetPromptAffinity } from "../dist/prompt-affinity.js";
 
 class FakeSystemPrompt {
@@ -254,4 +258,39 @@ describe("prompt affinity recovery for sections mounted before install", () => {
 
     assert.deepEqual(affinity.lookup("tool:schedule"), { owned: true, tools: ["schedule_create"] });
   });
+
+  it("recovers an AgentToolRegistry-backed section whose name has no tool: prefix", () => {
+    const { systemPrompt, tools } = layeredServices(["team:policy"], []);
+    // dsh-tool-agent-team's tools live in an included registry, so they are
+    // absent from the direct `layers.global.tools` name table but visible
+    // through the layer's complete names() inventory.
+    tools.layers.global.names = () => TEAM_TOOL_NAMES;
+    const dir = mkdtempSync(join(tmpdir(), "dsh-tool-manager-team-affinity-"));
+    const moduleFile = join(dir, "team-plugin.js");
+    writeFileSync(moduleFile, `
+      function apply(ctx) {
+        ctx.systemPrompt.section({ name: "team:policy", text: "" });
+        ctx.effect(() => registry.register(defineTool({ name: "team_task_create" })), "tool-agent-team.team_task_create");
+        ctx.effect(() => registry.register(defineTool({ name: "team_task_list" })), "tool-agent-team.team_task_list");
+        ctx.effect(() => registry.register(defineTool({ name: "team_task_get" })), "tool-agent-team.team_task_get");
+        ctx.effect(() => registry.register(defineTool({ name: "team_task_update" })), "tool-agent-team.team_task_update");
+      }
+    `);
+    try {
+      // The real plugin registers its tools inside custom `ctx.effect` labels,
+      // not `tools.register()`, so only the module-declaration recovery finds them.
+      const team = fakeFiber("", [], {
+        options: { name: moduleFile },
+        parent: { tree: { ctx: { baseUrl: pathToFileURL(dir + sep).href } } },
+      });
+      const affinity = new PromptToolAffinity();
+      affinity.install(systemPrompt, tools, registry(team));
+
+      assert.deepEqual(affinity.lookup("team:policy"), { owned: true, tools: TEAM_TOOL_NAMES });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
+
+const TEAM_TOOL_NAMES = ["team_task_create", "team_task_list", "team_task_get", "team_task_update"];

@@ -3,6 +3,16 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.1] - 2026-12-15
+
+### Fixed
+
+- 修复 team 模式的 `team:policy` 提示词段在四个 `team_task_*` 工具都被按需组折叠后仍留在系统提示词里的问题，并把归属判定改成通用机制：`dsh-tool-agent-team` 的四个工具注册在 `AgentToolRegistry` 中并用 `ctx.tools.include()` 挂入，不走 `ctx.tools.register`，之前 affinity 只看 `layers.*.tools` 的直接注册，所以完全看不到它们。现在 `prompt-affinity` 的 `collectToolNames()` 也会读每一层的 `names()` 完整清单（含 inclusion），`rememberLearned()` 不再限定段落必须叫 `tool:*`，`sectionToolOwners()` 对任意段落做同一套注册身份 lookup：同一插件 fiber 声明的工具族全部被隐藏时，它注册的提示词段一起隐藏，没有结构化归属证据的普通 prose 段不受影响。打开按需组后恢复。
+- 修复禁用 dsh-browser-cdp 等插件后，其工具仍留在工具管理目录中的问题：`tools/change` 的结算刷新现在会清空旧的 `observedSchemas` 并重新按当前 baseline 记录；`createPresetCatalog` 也会在同一轮事件循环结束后丢掉累积的 `catalogedSchemas` 快照再按存活工具重建。此前为防瞬时采样缺口保留的并集缓存没有失效入口，插件注销后那些工具会永远留在设置页。
+- 修复来回切换 dsh-browser-cdp 的 `toolInjection`（lazy ↔ always）后，工具管理设置页里那些 `bcdp_*` 工具消失的问题：`observedSchemasFor()` 现在还把 `tools.schemas()` 的未限定（unscoped）注册表清单并入设置目录。DSH 0.3 的 `AgentToolRegistry` 作用域读数是逐 Agent 的 `added` 名单（`toolInjection: lazy` 时只剩 `bcdp_help` 等入口工具，且配置热切不会重新 `set` 旧 Agent 的名单），未限定读数仍是完整注册清单；设置页显示的是「可配置的工具库存」，不应被当前这一步的注入门控（或它的临时收缩）裁掉。
+- 修复 Cordis `ctx.get("agentPresets")` 每次返回新 Proxy 导致服务实例 `===` 比较恒假、`observedSchemas` 与预设目录缓存被反复清空的问题（issue #21）：新增 `serviceIdentity()` / `sameService()`，按 `Symbol.for("cordis.original")` 解包后比较，并统一用于 runtime 的 `retain()`、预设目录、`PresetSchemaProbe` 重绑、`DefaultPresetMount`、`PresetBindingRepair` 与 `rosterSettled`。同时 `ToolPolicyRuntime.install()` 跳过 probe Session（不再向它施加 `restrict()` / `guard()`），`observedSchemasFor()` 兜底并入存活 Agent 的 `baselineSchemas`（读取前尽力 `syncBaseline()`）。
+- 修复 `getAll` 兼容包装的 `beforeRead → syncBaseline → schemas → description getter → getAll` 递归导致 `dsh web` 100% CPU 或 `ToolCompositionError` 退出的问题（issue #20）：`syncBaseline()` 增加按 state 的重入守卫，重入调用直接返回 `false`。
+
 ## [1.8.0] - 2026-12-14
 
 ### Added

@@ -28,6 +28,7 @@
  * refused repair and one warning, never a throw.
  */
 import type { AgentLike, AgentPresetsLike } from "./dsh.js";
+import { sameService } from "./dsh.js";
 
 /** A preset revision as the registry retains it. */
 interface GenerationLike {
@@ -152,7 +153,13 @@ export class PresetBindingRepair {
   observe(live: AgentPresetsLike | undefined): void {
     if (live === undefined) return;
     const history = registryHistory();
-    if (history.live === live) return;
+    if (sameService(history.live, live)) {
+      // Every context.get() returns a fresh Cordis Proxy for the same
+      // instance. Keep the newest reference but do not mistake it for a
+      // replacement (its "retired" would be the same instance).
+      history.live = live;
+      return;
+    }
     history.retired = history.live;
     history.live = live;
   }
@@ -228,7 +235,7 @@ export class PresetBindingRepair {
     }
     // Case B: the instance was replaced. Only the retired instance still holds
     // the `ScopeParentBinding` this Agent needs, so it has to be reachable.
-    if (retired === undefined || live === retired) {
+    if (retired === undefined || sameService(live, retired)) {
       this.note(agent, presetId, "no-retired-instance");
       return false;
     }
@@ -346,7 +353,7 @@ export class PresetBindingRepair {
     const retired = history.retired as RegistryLike | undefined;
     return {
       live: live !== undefined,
-      retired: retired !== undefined && retired !== live,
+      retired: retired !== undefined && !sameService(retired, live),
       liveCapable: typeof live?.retain === "function" && typeof live?.collect === "function",
       retiredCapable: retired?.bindings !== undefined && typeof retired.bindings.get === "function",
       refusals: [...this.refused],
