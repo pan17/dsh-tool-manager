@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.2] - 2026-12-16
+
+### Fixed
+
+- 修复 1.8.1 的工具目录清空时序把冷 Preset 刚探测到的 Agent 级动态工具丢掉的问题：`cua_run_code`（以及 `web_search` 等）只出现在最后一个被探测的 `minimal` 和当前会话所在的 `cordis`，`standard` 的目录里看不到。探针 `select()` 切换 Preset 本身会发出 `tools/change`，`queueCatalogReset` 排的 setImmediate 清空恰好落在探针 `await nextEventLoopTurn()` 之后、读取新 Preset scoped schemas 之前，于是每切下一个 Preset 就清掉上一个刚 `remember` 的结果。现在探针读取进行中（`pendingCatalogs` 非空）的 `tools/change` 不再清空 `catalogedSchemas`；没有探针在途的 `tools/change` 仍按 1.8.1 的行为失效缓存（卸载插件的工具照旧会消失）。新增 `tests/probe-catalog-reset.test.mjs` 覆盖该时序。修好后 `standard` 的目录恢复 `cua_run_code` 与 `web_search`，`ptc` 的 bindings 里恢复原始 `cua`。
+
 ## [1.8.1] - 2026-12-15
 
 ### Fixed

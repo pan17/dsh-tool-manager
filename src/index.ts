@@ -359,11 +359,24 @@ export function createPresetCatalog(options: PresetCatalogOptions): PresetCatalo
   // unloaded plugin (dsh-browser-cdp, for example) leaves no live way to see
   // its tools again, and the old entries would otherwise stay in 工具管理.
   // Defer to the next turn, after the runtime's own baseline refresh.
+  //
+  // A probe switches Presets through `select()`, which emits `tools/change`
+  // and then waits one event-loop turn before reading the new Preset's scoped
+  // schemas. That change is the probe's own doing and the catalog is being
+  // rebuilt right now; clearing it would drop the results the same run has
+  // recorded and leave only the last probed Preset (cua_run_code vanished
+  // from every other Preset). While a probe read is pending the change is
+  // therefore not an invalidation. A change with no probe pending still
+  // clears the union as before.
   const queueCatalogReset = (): void => {
+    if (pendingCatalogs.size > 0) return;
     if (resetQueued) return;
     resetQueued = true;
     setImmediate(() => {
       resetQueued = false;
+      // A probe may have started while this reset waited its turn; its
+      // scoped reads are newer than what the reset was meant to invalidate.
+      if (pendingCatalogs.size > 0) return;
       catalogedSchemas.clear();
       pendingCatalogs.clear();
     });
