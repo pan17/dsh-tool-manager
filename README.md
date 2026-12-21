@@ -34,6 +34,8 @@
 
 不同 Agent Preset 可以使用不同的工具配置。
 
+> 页面只列出该 Preset 真正能拿到的工具。例如内置的 `chat` Preset 用 `tool-registry-native` 的 `allow` 列表只允许 `web_search`、`web_fetch`，设置页就只显示这两个工具，不会把部署级库存里的其它工具算进它的目录。
+
 ### 工具分组
 
 你可以把用途相近的工具放进同一个分组，例如：

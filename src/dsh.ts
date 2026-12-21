@@ -278,6 +278,31 @@ export interface PresetCompositionLike {
   rows?: readonly PresetCompositionRowLike[];
 }
 
+/**
+ * Root registry modules a Preset can mount for its own tool surface.
+ *
+ * `@deepseek-ai/dsh-tool-registry-native` takes an optional `allow` list;
+ * the built-in `chat` Preset uses it to offer only `web_search` and
+ * `web_fetch`. Such a Preset replaces the deployment's root for its whole
+ * scope, so the deployment's unscoped tool inventory is not part of its
+ * configurable catalog.
+ */
+const PRESET_NATIVE_ROOT_MODULES: ReadonlySet<string> = new Set([
+  "@deepseek-ai/dsh-tool-registry-native",
+]);
+
+/**
+ * Whether one Preset's composition declares its own native tool root.
+ * @param composition - composition inventory entry; `undefined` when unknown.
+ */
+export function compositionDeclaresNativeRoot(composition: PresetCompositionLike | undefined): boolean {
+  return composition?.rows?.some((row) => (
+    row.enabled !== false
+    && typeof row.moduleName === "string"
+    && PRESET_NATIVE_ROOT_MODULES.has(row.moduleName)
+  )) === true;
+}
+
 export interface AgentsLike {
   list(): AgentLike[];
 }

@@ -1,8 +1,9 @@
 import type { AgentPresetsLike, ToolRuntimeLike } from "./dsh.js";
-import { readPresetScope } from "./dsh.js";
+import { compositionDeclaresNativeRoot, readPresetScope } from "./dsh.js";
 import { policyFor, policyOrphans, resolveActiveGroups, resolveGroups } from "./policy.js";
 import { estimateGroupTokens, estimateToolTokens, presetTokenStats } from "./stats.js";
 import { measurePresetTokens, type TokenModel } from "./transport.js";
+import type { ObservedSchemaOptions } from "./runtime.js";
 import {
   DISCOVERY_TOOL_NAME,
   MCP_FIND_TOOL_NAME,
@@ -19,7 +20,7 @@ export async function buildSnapshot(
   settings: ToolManagerSettings,
   revision: number,
   configPath: string,
-  observedSchemas?: (presetId: string) => readonly ToolSchemaView[],
+  observedSchemas?: (presetId: string, options?: ObservedSchemaOptions) => readonly ToolSchemaView[],
 ): Promise<ToolManagerSnapshot> {
   const compositions = await presets.compositionInventory();
   const views: PresetCatalogView[] = [];
@@ -35,7 +36,12 @@ export async function buildSnapshot(
           model: measurePresetTokens(tools, scope),
         }));
         model = read.model;
-        const observed = observedSchemas?.(composition.id) ?? [];
+        const observed = observedSchemas?.(composition.id, {
+          // A Preset with its own native root answers from that root only: the
+          // built-in chat Preset's allow list excludes every other tool, so the
+          // deployment-wide unscoped inventory must not leak into its page.
+          hostInventory: !compositionDeclaresNativeRoot(composition),
+        }) ?? [];
         schemas = mergeSchemas(read.schemas, observed)
           .filter((schema) => (
             schema.name !== DISCOVERY_TOOL_NAME

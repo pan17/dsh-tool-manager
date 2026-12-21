@@ -82,6 +82,20 @@ interface AgentState {
   catalogReset?: boolean;
 }
 
+/** Options for reading one Preset's observed tool catalog. */
+export interface ObservedSchemaOptions {
+  /**
+   * Whether the deployment's unscoped host inventory belongs to the answer.
+   * Defaults to `true`.
+   *
+   * A Preset that mounts its own native root replaces the deployment root for
+   * its scope (the built-in `chat` Preset allows only `web_search` and
+   * `web_fetch`). Its catalog must not inherit the unscoped inventory: those
+   * names are filtered out by that root and never reach an Agent.
+   */
+  hostInventory?: boolean;
+}
+
 export class ToolPolicyRuntime {
   private settings: ToolManagerSettings;
   private readonly states = new Map<AgentLike, AgentState>();
@@ -416,7 +430,7 @@ export class ToolPolicyRuntime {
     for (const schema of schemasToAdd) schemas.set(schema.name, schema);
   }
 
-  observedSchemasFor(presetId: string): ToolSchemaLike[] {
+  observedSchemasFor(presetId: string, options: ObservedSchemaOptions = {}): ToolSchemaLike[] {
     const merged = new Map<string, ToolSchemaLike>();
     for (const schema of this.observedSchemas.get(presetId)?.values() ?? []) {
       merged.set(schema.name, schema);
@@ -446,35 +460,37 @@ export class ToolPolicyRuntime {
       }
       for (const schema of state.baselineSchemas) merged.set(schema.name, schema);
     }
-    // The settings catalog describes the tool inventory that CAN be configured,
-    // not the subset one session currently lets through. 0.3 plugins such as
-    // dsh-browser-cdp put their tools into an AgentToolRegistry: its scoped
-    // read is the per-Agent `added` set and shrinks when a setting such as
-    // `toolInjection` flips to `lazy`. Its unscoped read is still the complete
-    // registered inventory, so merge that inventory into the catalog as well.
-    // Otherwise toggling lazy/always makes the setting page lose every tool
-    // that is temporarily not injected (and it cannot be grouped back).
-    const hostTools = this.ctx.get<ToolRuntimeLike>("tools");
-    try {
-      for (const schema of hostTools?.schemas() ?? []) merged.set(schema.name, schema);
-    } catch {
-      // Fall through to the name-only inventory below.
-    }
-    try {
-      // The unscoped read needs a deployment root on some Hosts. `names()` is
-      // the root-independent inventory (registrations plus every inclusion's
-      // unscoped entries), so use its names as a schema-less fallback: the
-      // page only needs names to keep a group from resolving to zero members.
-      const names = (hostTools as unknown as {
-        names?: (scope?: unknown) => { known?: Iterable<string> };
-      })?.names?.(undefined)?.known;
-      for (const name of names ?? []) {
-        if (typeof name === "string" && !merged.has(name)) {
-          merged.set(name, { name, description: "", parameters: {} });
-        }
+    if (options.hostInventory !== false) {
+      // The settings catalog describes the tool inventory that CAN be configured,
+      // not the subset one session currently lets through. 0.3 plugins such as
+      // dsh-browser-cdp put their tools into an AgentToolRegistry: its scoped
+      // read is the per-Agent `added` set and shrinks when a setting such as
+      // `toolInjection` flips to `lazy`. Its unscoped read is still the complete
+      // registered inventory, so merge that inventory into the catalog as well.
+      // Otherwise toggling lazy/always makes the setting page lose every tool
+      // that is temporarily not injected (and it cannot be grouped back).
+      const hostTools = this.ctx.get<ToolRuntimeLike>("tools");
+      try {
+        for (const schema of hostTools?.schemas() ?? []) merged.set(schema.name, schema);
+      } catch {
+        // Fall through to the name-only inventory below.
       }
-    } catch {
-      // A Host whose inventory is unavailable keeps the observation-only catalog.
+      try {
+        // The unscoped read needs a deployment root on some Hosts. `names()` is
+        // the root-independent inventory (registrations plus every inclusion's
+        // unscoped entries), so use its names as a schema-less fallback: the
+        // page only needs names to keep a group from resolving to zero members.
+        const names = (hostTools as unknown as {
+          names?: (scope?: unknown) => { known?: Iterable<string> };
+        })?.names?.(undefined)?.known;
+        for (const name of names ?? []) {
+          if (typeof name === "string" && !merged.has(name)) {
+            merged.set(name, { name, description: "", parameters: {} });
+          }
+        }
+      } catch {
+        // A Host whose inventory is unavailable keeps the observation-only catalog.
+      }
     }
     return [...merged.values()];
   }

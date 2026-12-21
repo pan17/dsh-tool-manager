@@ -213,6 +213,7 @@ interface ToolManagerSettings {
 - 旧 wildcard 配置在编辑时投影为当前实际成员的精确工具名。运行时对尚未修复的重叠配置按组顺序 first-match，确保目录中一个工具最多出现一次；
 - WebUI 和 Host 保存接口都禁止保存空组（按未禁用成员计算）。旧配置中的空组或冲突组仍会在设置页中标为无效，供用户修复或删除；
 - 保存校验与设置页必须读**同一份**工具目录：standing composition 与 Agent 作用域注册（探针 + 运行中 Agent 观测）的并集。只读 standing 会把 `@deepseek-ai/dsh-schedule` 注入每个 root Agent 的 `schedule_*`、以及 `modelSelectionSettings` 注入的 `subagent` 判成不存在，从而拒绝一个页面能列出、运行时也能正常打开的组。只有真正读不到 standing composition 时才跳过该校验。
+- 但这份并集不包括**部署级未限定库存**：它是为 dsh-browser-cdp 这类 Agent 级懒注入注册补的全量名单。Preset 的 composition rows 里启用了自己的 `@deepseek-ai/dsh-tool-registry-native` 根时（内置 `chat` 用它的 `allow` 只留 `web_search` / `web_fetch`），该根替换了部署根，未限定库存里的名字被 `allow` 过滤、Agent 永远拿不到，页面也不得把它们算进目录。`buildSnapshot` 按 rows 传入 `hostInventory: false`，`visiblePresetToolNames` 与自动分组 / 建议分组读同一份过滤结果；没有自有根的 Preset 照旧并入库存。
 
 ### 3.4 MCP 模式
 

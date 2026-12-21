@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.3] - 2026-12-21
+
+### Fixed
+
+- 修复设置页把内置 `chat` Preset 根本没有生效的工具列进目录的问题：`chat` 的 composition 自带一个 `@deepseek-ai/dsh-tool-registry-native` 根，只 `allow` 了 `web_search`、`web_fetch`；而 1.8.1 起 `observedSchemasFor()` 无条件并入部署级未限定库存（以及 `names()` 兜底），于是浏览器自动化、服务资源读取、AI 服务与成本查询等工具都出现在 chat 页里。现在只要 Preset 的 composition rows 里启用了自己的原生根，就不再并入部署级未限定库存：目录只剩该根的 standing 读数和 Agent 作用域观测（`web_search` / `web_fetch`），`buildSnapshot`、保存校验（`visiblePresetToolNames`）以及自动分组 / 建议分组都走同一份过滤后的目录。没有自有根的 Preset（standard / ptc / minimal / cordis）保持原样，`dsh-browser-cdp` 的 lazy 注入修复不受影响。新增 `tests/preset-native-root-catalog.test.mjs`。
+
 ## [1.8.2] - 2026-12-16
 
 ### Fixed

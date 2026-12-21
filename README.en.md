@@ -34,6 +34,8 @@ The prompt sections that introduce those tools disappear with them: per-tool sec
 
 Different Agent Presets can use different tool configurations.
 
+> The page lists only the tools a Preset can actually get. For example, the built-in `chat` Preset's `tool-registry-native` `allow` list admits only `web_search` and `web_fetch`, so the settings page shows just those two tools and does not count the rest of the deployment inventory toward its catalog.
+
 ### Tool groups
 
 You can put tools with similar purposes into one group, for example:

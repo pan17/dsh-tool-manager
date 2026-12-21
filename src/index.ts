@@ -10,7 +10,7 @@ import type {
   ToolRuntimeLike,
   ToolSchemaLike,
 } from "./dsh.js";
-import { asRecord, resolvePresets, sameService, schemasForPreset } from "./dsh.js";
+import { asRecord, compositionDeclaresNativeRoot, resolvePresets, sameService, schemasForPreset } from "./dsh.js";
 import { CompositionWatch } from "./composition-watch.js";
 import { ToolManagerConfigStore } from "./config.js";
 import { LocalizedError, fillParams, localizeError, requestLocale, translate } from "./i18n.js";
@@ -22,7 +22,7 @@ import {
   settingsForSave,
 } from "./policy.js";
 import { userNotices } from "./notices.js";
-import { ToolPolicyRuntime } from "./runtime.js";
+import { ToolPolicyRuntime, type ObservedSchemaOptions } from "./runtime.js";
 import { buildSnapshot, mergeSchemas } from "./snapshot.js";
 import {
   DISCOVERY_TOOL_NAME,
@@ -316,7 +316,7 @@ export class DefaultPresetMount {
 /** Lazily probed catalogs plus the observer-visible schemas of one Preset. */
 export interface PresetCatalog {
   /** Every schema known for one Preset, for the page's per-Preset catalog. */
-  schemasFor(presetId: string): ToolSchemaLike[];
+  schemasFor(presetId: string, options?: ObservedSchemaOptions): ToolSchemaLike[];
   /** Probe one Preset on demand so `schemasFor` can answer for it. */
   ensure(presetId: string): Promise<void>;
   /** Probe every Preset the roster supplies, so the page can list all of them. */
@@ -329,7 +329,7 @@ export interface PresetCatalogOptions {
   probe: PresetSchemaProbe;
   defaultPreset: DefaultPresetMount;
   /** Schemas observed on live Agents of one Preset, without probing. */
-  observed: (presetId: string) => readonly ToolSchemaLike[];
+  observed: (presetId: string, options?: ObservedSchemaOptions) => readonly ToolSchemaLike[];
 }
 
 /**
@@ -420,7 +420,7 @@ export function createPresetCatalog(options: PresetCatalogOptions): PresetCatalo
   };
 
   return {
-    schemasFor: (presetId) => mergeSchemas(catalogedSchemas.get(presetId) ?? [], observed(presetId)),
+    schemasFor: (presetId, options) => mergeSchemas(catalogedSchemas.get(presetId) ?? [], observed(presetId, options)),
     ensure: async (presetId) => {
       await catalogSchemas(presetId);
     },
@@ -480,7 +480,7 @@ export function apply(ctx: unknown): void {
     presets: presetsSource,
     probe,
     defaultPreset,
-    observed: (presetId) => runtime.observedSchemasFor(presetId),
+    observed: (presetId, options) => runtime.observedSchemasFor(presetId, options),
   });
   const ensureAllPresetSchemas = (): Promise<void> => catalog.ensureAll();
 
@@ -696,10 +696,13 @@ export function apply(ctx: unknown): void {
           const presetId = typeof body?.presetId === "string" ? body.presetId.trim() : "";
           if (!presetId) throw new Error("presetId is required");
           const inventory = await live.presets.compositionInventory();
-          if (!inventory.some((item) => item.id === presetId)) throw new Error(`unknown preset ${JSON.stringify(presetId)}`);
+          const composition = inventory.find((item) => item.id === presetId);
+          if (!composition) throw new Error(`unknown preset ${JSON.stringify(presetId)}`);
           await defaultPreset.ensure();
           const standing = await schemasForPreset(live.presets, live.tools, presetId);
-          const schemas = mergeSchemas(standing, await catalog.schemasFor(presetId))
+          const schemas = mergeSchemas(standing, await catalog.schemasFor(presetId, {
+            hostInventory: !compositionDeclaresNativeRoot(composition),
+          }))
             .filter((schema) => (
               schema.name !== DISCOVERY_TOOL_NAME
               && schema.name !== PTC_TRANSPORT_NAME
@@ -749,10 +752,13 @@ export function apply(ctx: unknown): void {
           const presetId = typeof body?.presetId === "string" ? body.presetId.trim() : "";
           if (!presetId) throw new Error("presetId is required");
           const inventory = await live.presets.compositionInventory();
-          if (!inventory.some((item) => item.id === presetId)) throw new Error(`unknown preset ${JSON.stringify(presetId)}`);
+          const composition = inventory.find((item) => item.id === presetId);
+          if (!composition) throw new Error(`unknown preset ${JSON.stringify(presetId)}`);
           await defaultPreset.ensure();
           const standing = await schemasForPreset(live.presets, live.tools, presetId);
-          const schemas = mergeSchemas(standing, await catalog.schemasFor(presetId))
+          const schemas = mergeSchemas(standing, await catalog.schemasFor(presetId, {
+            hostInventory: !compositionDeclaresNativeRoot(composition),
+          }))
             .filter((schema) => (
               schema.name !== DISCOVERY_TOOL_NAME
               && schema.name !== PTC_TRANSPORT_NAME
@@ -951,8 +957,13 @@ export async function visiblePresetToolNames(
   const standing = await schemasForPreset(presets, tools, presetId).catch(() => undefined);
   if (!standing) return undefined;
   await catalog.ensure(presetId).catch(() => undefined);
+  const composition = await presets.compositionInventory()
+    .then((inventory) => inventory.find((item) => item.id === presetId))
+    .catch(() => undefined);
   const names = new Set(standing.map((schema) => schema.name));
-  for (const schema of catalog.schemasFor(presetId)) names.add(schema.name);
+  for (const schema of catalog.schemasFor(presetId, {
+    hostInventory: !compositionDeclaresNativeRoot(composition),
+  })) names.add(schema.name);
   return [...names];
 }
 
