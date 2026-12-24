@@ -3,6 +3,17 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.5] - 2026-12-24
+
+### Fixed
+
+- 适配官方连接器按需加载（`@deepseek-ai/dsh-tencent-docs` 默认 `toolLoading: 'on-demand'`、`@deepseek-ai/dsh-mcp-client` 的 `McpToolLoader`），职责边界为「本插件管 `load_tools` 这个入口工具本身以及它何时对模型可见，官方 `load_tools` 管加载动作与加载哪些工具」，修复管理界面只看到 `mcp__tencent-docs__load_tools`、AI 调完 `load_tools` 后加载出来的工具陆续冒进管理列表、以及压缩收起组后入口隐藏但已加载工具仍散落残留等问题：
+  - 通过识别带 `mcp:<server>:tools` `guidance` 段且名字符合官方 `publicToolName(server, 'load_tools')` 规则的加载器，读取其公开 `guidance.text()` 目录并按官方同名 SHA-256 哈希公式算出全部按需工具的公开工具名（含哈希后缀名，以及每个 `load_tools` 各自的工具集合 `offeredByLoader`）；普通 `eager` 服务器（包括碰巧叫 `load_tools` 的工具）不受影响，照常全部列出和分组。
+  - 官方按需工具不管有没有被 `load_tools` 加载过，都不出现在管理界面的工具清单、分组匹配、token 统计和 `orphans` 里，也不进入会话 `baseline`（不被 `tool_list` / `tool_find` / 自动分组候选或通配分组匹配到）；只放进组里的是 `load_tools` 本身，空组校验照常通过。
+  - **已加载工具的可见性跟随所属 `load_tools`**：`load_tools` 本身可用时（常驻，或通过 `tool_list` / MCP 模式 `tool_find` 打开所在按需组后），官方 `load_tools` 已加载进该 Agent 作用域的工具直接放行（包括带哈希后缀的工具名），不会被其它通配分组或本插件管理项二次隐藏。当 `load_tools` 被本插件策略收起/禁用时——组未打开（含「压缩后保留最近使用的按需组」设为 `0` 或 `N` 在压缩后把该组重新收起）、组 `loading: 'off'`、组内禁用或单独关闭 `load_tools`——该加载器管理的已加载工具也会一起从模型工具声明（`request/header` / `toolStep.declarations`）里隐藏，并由 `guard` 拦截直接调用并提示先用 `tool_list` 打开对应组（在 MCP 模式下遵循 `load_tools` 自身的声明与调用可见性规则）。AI 之后用 `tool_list` 打开组时，`load_tools` 与官方仍保留的那些已加载工具一起恢复。全程**不做任何自动代调官方 `load_tools` 的桥接**，也不修改用户的官方插件配置。
+  - **相关提示词段同步隐藏与恢复**：当 `load_tools` 被隐藏时，一并隐藏 `mcp:<server>:tools`（官方加载器工具目录段）、`mcp:<server>`（MCP 服务器 `instructions` 段，仅在该加载器位于本 Agent baseline 时绑定），以及官方连接器插件单独用 `ctx.systemPrompt.section` 注册的 `<server>` 固定说明段（例如段名就叫 `tencent-docs` 的「Tools named `mcp__tencent-docs__*` … If no `mcp__tencent-docs__*` tool appears in your tool list, Tencent Docs is not connected yet…」，避免组关闭时模型被这句文案误导以为腾讯文档掉线、反过来让用户去插件页重连）。`<server>` 段仅在加载器位于 baseline 且文本确实引用 `mcp__<server>__` 命名空间时才匹配，不误伤用户同名的自定义散文段。全新会话中这三段完全不出现；已经发出过这些段的历史会话中途收起组时，由 DSH 原生的 admission fold 发一条「此前说明不再适用」替换提示作废旧指令；打开组后三段与 `load_tools` 一起恢复。
+  - 新增 `src/on-demand.ts` 与 `tests/on-demand-tools.test.mjs` 覆盖公开名哈希向量、目录解析、`offeredByLoader` 归属、`eager` 不误伤、管理列表前后一致、`load_tools` 收起/打开时已加载工具的联动隐藏与恢复、baseline 与管理列表隔离、三段提示词随组开关隐藏/恢复以及自定义同名散文段隔离。
+
 ## [1.8.4] - 2026-12-24
 
 ### Fixed

@@ -3,6 +3,7 @@ import type {
   AgentPresetsLike,
   AgentPresetsSource,
   ContextLike,
+  ToolDefinitionLike,
   ToolRuntimeLike,
   ToolSchemaLike,
 } from "./dsh.js";
@@ -24,6 +25,12 @@ import {
 } from "./mcp-mode.js";
 import { PresetBindingRepair, type RepairAgentDiagnostics, type RepairDiagnostics } from "./preset-repair.js";
 import type { UserNoticeInput } from "./notices.js";
+import {
+  collectDefinitionSources,
+  inspectOfficialOnDemand,
+  mcpOnDemandSectionLoaderName,
+  officialOnDemandOfferedNames,
+} from "./on-demand.js";
 import { PromptToolAffinity } from "./prompt-affinity.js";
 import {
   activateToolRegistryCompat,
@@ -134,6 +141,8 @@ export class ToolPolicyRuntime {
   private restoreSchemasBridge?: () => void;
   /** The registry instance the observed schemas belong to. */
   private presetsInstance?: AgentPresetsLike;
+  /** Cached `loaderName -> offered public tool names` map, invalidated on `tools/change`. */
+  private offeredByLoaderCache?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Whether the 0.3 root-registry compatibility layer is active. */
   private registryCompat = false;
   /** Policy callbacks the compatibility layer asks for on every read. */
@@ -198,7 +207,10 @@ export class ToolPolicyRuntime {
       const payload = asCreated(args[0]);
       if (payload) this.uninstall(payload.agent);
     });
-    this.ctx.on("tools/change", () => this.queueBaselineRefresh());
+    this.ctx.on("tools/change", () => {
+      this.offeredByLoaderCache = undefined;
+      this.queueBaselineRefresh();
+    });
     this.ctx.on("agent/pre-step", (...args: unknown[]) => this.onPreStep(args[0], args[1]));
     // Compaction is not a step: `tools.resolve()` runs before `agent/pre-step`,
     // so the first request after `/compact` would otherwise be built from the
@@ -346,6 +358,7 @@ export class ToolPolicyRuntime {
     if (sameService(this.presetsInstance, presets)) return;
     this.presetsInstance = presets;
     this.observedSchemas.clear();
+    this.offeredByLoaderCache = undefined;
   }
 
   private policy(agent: AgentLike): PresetToolPolicy {
@@ -383,6 +396,9 @@ export class ToolPolicyRuntime {
     if (isMcpMode(policy)) {
       for (const name of mcpGroupedNames(policy, state.baseline)) hidden.add(name);
     }
+    for (const name of this.deniedLoaderOfferedNames(state, policy, "declaration")) {
+      hidden.add(name);
+    }
     return hidden;
   }
 
@@ -391,9 +407,13 @@ export class ToolPolicyRuntime {
     const state = this.stateForScope(scope);
     if (state === undefined) return undefined;
     const policy = this.policy(state.agent);
-    return new Set(isMcpMode(policy)
+    const hidden = new Set(isMcpMode(policy)
       ? mcpDenyNames(policy, state.baseline)
       : denyNames(policy, state.baseline, state.exposures));
+    for (const name of this.deniedLoaderOfferedNames(state, policy, "call")) {
+      hidden.add(name);
+    }
+    return hidden;
   }
 
   /** MCP mode only: grouped names stay callable after a direct model call. */
@@ -402,7 +422,66 @@ export class ToolPolicyRuntime {
     if (state === undefined) return false;
     const policy = this.policy(state.agent);
     if (!isMcpMode(policy)) return false;
-    return !mcpDenyNames(policy, state.baseline).includes(name);
+    if (mcpDenyNames(policy, state.baseline).includes(name)) return false;
+    return !this.deniedLoaderOfferedNames(state, policy, "call").has(name);
+  }
+
+  /** Cached map from official `load_tools` public name to the tools it offers. */
+  private offeredByLoader(): ReadonlyMap<string, ReadonlySet<string>> {
+    if (this.offeredByLoaderCache !== undefined) return this.offeredByLoaderCache;
+    const sources = collectDefinitionSources(this.hostTools(), undefined);
+    for (const state of this.states.values()) {
+      const scopedTools = state.agent.ctx.get<ToolRuntimeLike>("tools");
+      if (scopedTools) sources.push(...collectDefinitionSources(scopedTools, state.agent));
+    }
+    const byLoader = new Map<string, ReadonlySet<string>>();
+    for (const [loaderName, offered] of inspectOfficialOnDemand(sources).offeredByLoader) {
+      byLoader.set(loaderName, offered);
+    }
+    this.offeredByLoaderCache = byLoader;
+    return byLoader;
+  }
+
+  /**
+   * Public tool names offered by official `load_tools` loaders that are
+   * currently hidden/denied by policy, so those loaded tools hide together.
+   *
+   * Official `load_tools` keeps loaded tools registered in a scope keyed to the
+   * Agent (`createScope(this.ctx, agent)`), which `restrict()` exempts and which
+   * is never in `state.baseline`. When `load_tools` itself is hidden (group
+   * closed — including a `keepAfterCompaction` reset — group `off`, or loader
+   * disabled), leaving its previously loaded tools declared strands them outside
+   * their loader. Following `load_tools`'s own policy visibility (declaration
+   * visibility for `kind: "declaration"`, call deny set for `kind: "call"`) hides
+   * them via `declarationHidden` / `filterStepToolSet` / `guard` while keeping
+   * them out of `baseline` and the management catalog. Opening the loader's group
+   * clears this set, so already-loaded tools and `load_tools` return together.
+   */
+  private deniedLoaderOfferedNames(
+    state: AgentState,
+    policy: PresetToolPolicy,
+    kind: "declaration" | "call",
+  ): Set<string> {
+    const result = new Set<string>();
+    const byLoader = this.offeredByLoader();
+    if (byLoader.size === 0) return result;
+
+    let loaderHidden: ReadonlySet<string>;
+    if (isMcpMode(policy)) {
+      loaderHidden = kind === "declaration"
+        ? new Set([
+            ...mcpDenyNames(policy, state.baseline),
+            ...mcpGroupedNames(policy, state.baseline),
+          ])
+        : new Set(mcpDenyNames(policy, state.baseline));
+    } else {
+      loaderHidden = new Set(denyNames(policy, state.baseline, state.exposures));
+    }
+    for (const [loaderName, offered] of byLoader) {
+      if (!loaderHidden.has(loaderName)) continue;
+      for (const name of offered) result.add(name);
+    }
+    return result;
   }
 
   private hostTools(): ToolRuntimeLike | undefined {
@@ -412,7 +491,19 @@ export class ToolPolicyRuntime {
   private inheritedSchemas(agent: AgentLike): ToolSchemaLike[] {
     const scopedTools = agent.ctx.get<ToolRuntimeLike>("tools");
     if (!scopedTools) return [];
-    return scopedTools.schemas(agent);
+    const schemas = scopedTools.schemas(agent);
+    // Tools offered by an official on-demand `load_tools` belong to that loader,
+    // not to tool-manager: keep them out of baseline (and therefore out of group
+    // matching, `denyNames`, `guard`, `tool_list` and `tool_find`) both before
+    // and after an Agent loads them. The loader tool itself stays in baseline.
+    const sources: Array<readonly ToolDefinitionLike[]> = collectDefinitionSources(scopedTools, agent);
+    const hostTools = this.hostTools();
+    if (hostTools && hostTools !== scopedTools) {
+      sources.push(...collectDefinitionSources(hostTools, undefined));
+    }
+    const offered = inspectOfficialOnDemand(sources).offeredToolNames;
+    if (offered.size === 0) return schemas;
+    return schemas.filter((schema) => !offered.has(schema.name));
   }
 
   private observe(state: AgentState): void {
@@ -492,7 +583,11 @@ export class ToolPolicyRuntime {
         // A Host whose inventory is unavailable keeps the observation-only catalog.
       }
     }
-    return [...merged.values()];
+    const mergedValues = [...merged.values()];
+    const onDemandOffered = officialOnDemandOfferedNames(this.hostTools());
+    return onDemandOffered.size === 0
+      ? mergedValues
+      : mergedValues.filter((schema) => !onDemandOffered.has(schema.name));
   }
 
   private installLocalPolicy(state: AgentState): void {
@@ -500,7 +595,24 @@ export class ToolPolicyRuntime {
     state.guard = scopedTools?.guard?.((execution) => {
       const policy = this.policy(state.agent);
       const hidden = denyNames(policy, state.baseline, state.exposures);
-      if (!hidden.includes(execution.name)) return undefined;
+      if (!hidden.includes(execution.name)) {
+        const offeredDenied = this.deniedLoaderOfferedNames(state, policy, "call");
+        if (!offeredDenied.has(execution.name)) return undefined;
+        let ownerLoader: string | undefined;
+        for (const [loaderName, offered] of this.offeredByLoader()) {
+          if (offered.has(execution.name)) {
+            ownerLoader = loaderName;
+            break;
+          }
+        }
+        const loaderGroup = ownerLoader !== undefined
+          ? groupForTool(policy, state.baseline, ownerLoader)
+          : undefined;
+        if (loaderGroup?.loading === "ondemand") {
+          return `tool ${JSON.stringify(execution.name)} is managed by ${ownerLoader}, which is hidden inside on-demand group ${JSON.stringify(loaderGroup.name)}; call ${DISCOVERY_TOOL_NAME} with ${JSON.stringify({ group: loaderGroup.name })} to open that group first`;
+        }
+        return `tool ${JSON.stringify(execution.name)} is managed by ${ownerLoader ?? "an on-demand loader"} which is currently unavailable or disabled under the tool-manager policy`;
+      }
       if (policy.disabled.includes(execution.name)) {
         return `tool ${JSON.stringify(execution.name)} is disabled by the tool-manager policy for this Agent preset`;
       }
@@ -526,6 +638,9 @@ export class ToolPolicyRuntime {
       if (!isPromptPresentation(assembly)) return assembly;
       const policy = this.policy(state.agent);
       const hidden = new Set(denyNames(policy, state.baseline, state.exposures));
+      for (const name of this.deniedLoaderOfferedNames(state, policy, "declaration")) {
+        hidden.add(name);
+      }
       const folded = foldedGroups(policy, state.exposures);
       if (hidden.size === 0 && folded.length === 0 && policy.disabled.length === 0) return assembly;
       // DSH < 0.2.2: the waterfall receives a PromptAssembly and the returned
@@ -642,12 +757,12 @@ export class ToolPolicyRuntime {
     let nextSchemas: ToolSchemaLike[];
     try {
       const known = new Set(state.baseline);
-      if (scopedTools.schemas(state.agent).every((schema) => known.has(schema.name))) return false;
+      if (this.inheritedSchemas(state.agent).every((schema) => known.has(schema.name))) return false;
       this.mutating = true;
       try {
         state.restriction?.();
         state.restriction = undefined;
-        nextSchemas = scopedTools.schemas(state.agent);
+        nextSchemas = this.inheritedSchemas(state.agent);
       } finally {
         this.mutating = false;
       }
@@ -1210,16 +1325,21 @@ export class ToolPolicyRuntime {
       if (!state) return set;
       if (!isStepToolSet(set)) return set;
       const policy = this.policy(agent);
+      const offeredHidden = this.deniedLoaderOfferedNames(state, policy, "declaration");
       if (isMcpMode(policy)) {
         const hidden = new Set(denyNames(policy, state.baseline, state.exposures));
+        for (const name of offeredHidden) hidden.add(name);
         const grouped = new Set(mcpGroupedNames(policy, state.baseline));
         return hidden.size === 0 && grouped.size === 0
           ? set
           : projectMcpStepToolSet(set, hidden, grouped);
       }
-      const hidden = denyNames(policy, state.baseline, state.exposures);
-      if (hidden.length === 0) return set;
-      return filterStepToolSet(set, new Set(hidden));
+      const hidden = new Set([
+        ...denyNames(policy, state.baseline, state.exposures),
+        ...offeredHidden,
+      ]);
+      if (hidden.size === 0) return set;
+      return filterStepToolSet(set, hidden);
     } catch {
       return set;
     }
@@ -1241,11 +1361,10 @@ export class ToolPolicyRuntime {
       }
       return;
     }
-    const deny = denyNames(
-      policy,
-      state.baseline,
-      state.exposures,
-    );
+    const deny = [...new Set([
+      ...denyNames(policy, state.baseline, state.exposures),
+      ...this.deniedLoaderOfferedNames(state, policy, "declaration"),
+    ])];
     this.mutating = true;
     try {
       state.restriction?.();
@@ -1629,6 +1748,19 @@ function sectionHidden(
   hidden: ReadonlySet<string>,
   affinity?: PromptToolAffinity,
 ): boolean {
+  // Prompt sections for an official on-demand MCP server (`mcp:<server>:tools`
+  // catalog, `mcp:<server>` instructions, and the connector's `<server>` naming
+  // / reconnect notice) are only truthful while `load_tools` itself is allowed
+  // to run — the connector notice otherwise tells the model to ask the user to
+  // reconnect whenever no `mcp__<server>__*` tool is declared. Tie them to
+  // `hidden` (denyNames), not `policyHides`/`folded`, so MCP mode keeps them
+  // whenever `load_tools` is callable through `tool_find`.
+  const onDemandLoader = mcpOnDemandSectionLoaderName(
+    section.name,
+    section.text,
+    (loaderName) => baseline.includes(loaderName),
+  );
+  if (onDemandLoader !== undefined) return hidden.has(onDemandLoader);
   const owners = sectionToolOwners(section, baseline, policy, affinity);
   // Not a tool section: persona, plan policy, delegation rules, and every other
   // prose contribution is never filtered by this plugin.
@@ -1701,6 +1833,7 @@ function sectionToolOwners(
 function mcpServerPrefix(sectionName: string): string | undefined {
   if (!sectionName.startsWith("mcp:")) return undefined;
   const server = sectionName.slice("mcp:".length);
+  if (!server || server.endsWith(":tools")) return undefined;
   return server ? `mcp__${server}__` : undefined;
 }
 

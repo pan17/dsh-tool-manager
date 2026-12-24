@@ -223,6 +223,22 @@ export function deactivateToolRegistryCompat(hooks: RegistryPolicyHooks): void {
 }
 
 /**
+ * Read `getAll()` without the policy declaration filter or `beforeRead` hook.
+ *
+ * Used to inspect tool metadata (such as a loader's `guidance`) even while that
+ * tool is hidden inside a closed on-demand group. Returns `undefined` when the
+ * 0.3 compatibility layer is not active on this Host.
+ */
+export function readUnfilteredGetAll(
+  service: unknown,
+  scope?: unknown,
+): readonly ToolDefinitionLike[] | undefined {
+  const original = sharedStore().originalGetAll;
+  if (original === undefined || service === undefined || service === null) return undefined;
+  return original.call(service, scope) as readonly ToolDefinitionLike[];
+}
+
+/**
  * Read the complete definition roster for one scope, bypassing the declaration
  * filter. PTC roots expose their program bindings through `bindings()`; native
  * roots expose entries through the original `getAll()`.

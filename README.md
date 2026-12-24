@@ -346,6 +346,7 @@ DSH_TOOL_MANAGER_CONFIG
 - 它不会停止工具所属的 Cordis 插件或 MCP 服务进程；
 - 修改配置不会改写 DSH 自带的 Agent Preset 文件；
 - 按需开放只对当前 Agent 会话生效；
+- **与官方连接器自带的按需加载（`load_tools`）如何分工**：像腾讯文档这类默认 `toolLoading: 'on-demand'` 的官方连接器，只把 `mcp__<server>__load_tools` 注册进工具表，由它把选中的工具加载进当前会话。本插件只把 `load_tools` 这个入口工具本身放进管理列表和分组（比如把 `mcp__tencent-docs__load_tools` 放进「腾讯文档工具」组，平时收起、AI 用 `tool_list` 打开后再让 AI 自己调用 `load_tools`）；而 `load_tools` 背后提供和加载出来的具体工具**不管有没有加载过都不显示在本插件管理列表里、不进入 `baseline`、也不被分组通配符或 `tool_list`/`tool_find` 单独匹配**。它们的可见性跟随所属的 `load_tools`：`load_tools` 可用时，已加载进当前会话的工具直接放行；一旦 `load_tools` 被本插件收起或禁用（按需组未打开，包括设置了「压缩后保留最近使用的按需组」为 `0`/`N` 后压缩把组重新收起、组设为 `off`、或单独关闭 `load_tools`），**该 `load_tools` 已加载出来的工具也会一起隐藏并禁止调用**，AI 重新用 `tool_list` 打开组后，`load_tools` 与这些已加载工具一起恢复（本插件绝不代 AI 调用 `load_tools`）。同时，组收起时系统提示词里的相关说明也会一并隐藏（「On-demand tools from MCP server …」目录、服务器 `mcp:<server>` 说明，以及腾讯文档插件单独注册的 `tencent-docs` 固定命名/连接提示段，避免模型看到「工具列表没有 `mcp__tencent-docs__*` 就去让用户重连」而误判掉线），打开组后一起恢复。普通 `toolLoading: 'eager'` 的 MCP 服务器工具照旧全部显示、正常分组；
 - 自动命名和自动分组会调用所选生成模型（没选就是 DSH 当前的默认模型），因此会产生一次模型请求；执行前的确认框可预览和编辑提示词，并可分别设置 5–600 秒超时，默认分别为 60 秒和 120 秒；插件不限制提示词/请求体大小、工具或分组数量、名称/描述长度、模型返回文本长度及输出 Token，实际可用范围仍由当前模型、供应商和运行环境决定。
 
 ## 开发

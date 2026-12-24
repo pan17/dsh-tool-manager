@@ -1,5 +1,6 @@
 import type { AgentPresetsLike, ToolRuntimeLike } from "./dsh.js";
 import { compositionDeclaresNativeRoot, readPresetScope } from "./dsh.js";
+import { officialOnDemandOfferedNames } from "./on-demand.js";
 import { policyFor, policyOrphans, resolveActiveGroups, resolveGroups } from "./policy.js";
 import { estimateGroupTokens, estimateToolTokens, presetTokenStats } from "./stats.js";
 import { measurePresetTokens, type TokenModel } from "./transport.js";
@@ -24,6 +25,10 @@ export async function buildSnapshot(
 ): Promise<ToolManagerSnapshot> {
   const compositions = await presets.compositionInventory();
   const views: PresetCatalogView[] = [];
+  // Tools behind an official on-demand `load_tools` are managed by `load_tools`
+  // itself and never listed here — neither before nor after they are loaded.
+  // The loader tool itself is not in this set and stays fully groupable.
+  const onDemandOffered = officialOnDemandOfferedNames(tools);
 
   for (const composition of compositions) {
     let schemas: ToolSchemaView[] = [];
@@ -47,6 +52,7 @@ export async function buildSnapshot(
             schema.name !== DISCOVERY_TOOL_NAME
             && schema.name !== PTC_TRANSPORT_NAME
             && schema.name !== MCP_FIND_TOOL_NAME
+            && !onDemandOffered.has(schema.name)
           ))
           .map(projectSchema);
       } catch (error) {

@@ -14,6 +14,7 @@ import { asRecord, compositionDeclaresNativeRoot, resolvePresets, sameService, s
 import { CompositionWatch } from "./composition-watch.js";
 import { ToolManagerConfigStore } from "./config.js";
 import { LocalizedError, fillParams, localizeError, requestLocale, translate } from "./i18n.js";
+import { officialOnDemandOfferedNames } from "./on-demand.js";
 import {
   groupPolicyIssues,
   matchesAnyPattern,
@@ -700,6 +701,7 @@ export function apply(ctx: unknown): void {
           if (!composition) throw new Error(`unknown preset ${JSON.stringify(presetId)}`);
           await defaultPreset.ensure();
           const standing = await schemasForPreset(live.presets, live.tools, presetId);
+          const onDemandOffered = officialOnDemandOfferedNames(live.tools);
           const schemas = mergeSchemas(standing, await catalog.schemasFor(presetId, {
             hostInventory: !compositionDeclaresNativeRoot(composition),
           }))
@@ -707,6 +709,7 @@ export function apply(ctx: unknown): void {
               schema.name !== DISCOVERY_TOOL_NAME
               && schema.name !== PTC_TRANSPORT_NAME
               && schema.name !== MCP_FIND_TOOL_NAME
+              && !onDemandOffered.has(schema.name)
             ));
           const selected = selectSuggestionTools(schemas, body?.toolNames);
           const otherGroupNames = normalizeGroupNames(body?.otherGroupNames);
@@ -964,7 +967,10 @@ export async function visiblePresetToolNames(
   for (const schema of catalog.schemasFor(presetId, {
     hostInventory: !compositionDeclaresNativeRoot(composition),
   })) names.add(schema.name);
-  return [...names];
+  const onDemandOffered = officialOnDemandOfferedNames(tools);
+  return onDemandOffered.size === 0
+    ? [...names]
+    : [...names].filter((name) => !onDemandOffered.has(name));
 }
 
 export async function assertNoEmptyGroups(
