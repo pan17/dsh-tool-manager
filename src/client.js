@@ -207,6 +207,23 @@ window.__ModuleLoader__.load({
 			};
 		}
 		/**
+		 * The draft `policy` written when a copy is confirmed.
+		 *
+		 * Built from `policyPayload(copied)` so the draft holds exactly the fields
+		 * the `changed` check compared and the save request will send, plus fresh
+		 * `_key`s for the group rows. Hand-listing fields here used to omit
+		 * `keepAfterCompaction`: the preview promised the source's limit and the
+		 * toast said the copy changed something, yet the target draft lost it.
+		 */
+		function copiedDraftPolicy(copied, keyForGroup) {
+			const makeKey = keyForGroup || newKey;
+			const payload = policyPayload(copied);
+			return {
+				...payload,
+				groups: payload.groups.map((group) => ({ ...group, _key: makeKey() })),
+			};
+		}
+		/**
 		 * The empty policy a Preset resets to.
 		 *
 		 * Loading mode survives a reset for the same reason it survives a copy:
@@ -1152,11 +1169,7 @@ window.__ModuleLoader__.load({
 					for (const plan of plans) {
 						const target = next.presets.find((item) => item.id === plan.targetId);
 						if (!target) continue;
-						target.policy = {
-							disabled: [...plan.copied.disabled],
-							groups: plan.copied.groups.map((group) => ({ ...group, _key: newKey() })),
-							...(plan.copied.mode ? { mode: plan.copied.mode } : {}),
-						};
+						target.policy = copiedDraftPolicy(plan.copied);
 					}
 					return next;
 				});
@@ -2850,6 +2863,7 @@ window.__ModuleLoader__.load({
 		// Pure policy projection, exported for unit tests. DSH only consumes
 		// apply/inject, so this does not widen the client plugin contract.
 		exports.copyPresetPolicy = copyPresetPolicy;
+		exports.copiedDraftPolicy = copiedDraftPolicy;
 		exports.resetPresetPolicy = resetPresetPolicy;
 		// Generation-model projections, exported for unit tests: the persisted
 		// payload, the picker's value codec, the effective selection the picker

@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.4] - 2026-12-24
+
+### Fixed
+
+- 修复「复制配置」对话框预览显示会复制「压缩后保留最近使用的按需组」，确认后目标 Preset 草稿却没有带上该值的问题：`copyPresetPolicy` 已算出 `keepAfterCompaction`，但 `confirmCopy` 写回草稿时手工重建 `policy` 漏掉了它，导致源的值没有写入、目标原有的值也被清掉。现在确认时通过 `copiedDraftPolicy` 从 `policyPayload(copied)` 生成草稿策略，与改动判断和「保存」发送的字段保持同一来源，并在 `tests/client-copy.test.mjs` 直接覆盖确认后的草稿结果（含 `0`、源未设置时清空目标旧值、目标 `mode` 保持不变）。
+
 ## [1.8.3] - 2026-12-21
 
 ### Fixed

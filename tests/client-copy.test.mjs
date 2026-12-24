@@ -279,4 +279,49 @@ describe("compaction keep limit settings", () => {
     assert.deepEqual(payload.presets.minimal, { disabled: [], groups: [] });
     assert.equal("keepAfterCompaction" in payload.presets.minimal, false);
   });
+
+  it("writes the copied limit into the confirmed draft policy, including 0", () => {
+    let seq = 0;
+    for (const limit of [0, 2]) {
+      const source = preset("standard", ["alpha", "beta"], {
+        disabled: [],
+        groups: [{ name: "组", patterns: ["alpha"] }],
+        keepAfterCompaction: limit,
+      });
+      const target = preset("minimal", ["alpha", "beta"], {
+        disabled: [],
+        groups: [],
+        keepAfterCompaction: 5,
+      });
+
+      const copied = client.copyPresetPolicy(source, target);
+      const draftPolicy = plain(client.copiedDraftPolicy(copied, () => `g-test-${seq++}`));
+      assert.equal(draftPolicy.keepAfterCompaction, limit);
+      assert.deepEqual(draftPolicy.groups, [{ name: "组", patterns: ["alpha"], _key: draftPolicy.groups[0]._key }]);
+
+      const saved = plain(client.settingsPayload({
+        presets: [{ id: target.id, policy: draftPolicy }],
+      }));
+      assert.equal(saved.presets.minimal.keepAfterCompaction, limit);
+    }
+  });
+
+  it("clears the target's old limit in the confirmed draft when the source has none", () => {
+    const source = preset("standard", ["alpha"], { disabled: [], groups: [{ name: "组", patterns: ["alpha"] }] });
+    const target = preset("cordis", ["alpha"], {
+      disabled: [],
+      groups: [],
+      mode: "mcp",
+      keepAfterCompaction: 4,
+    });
+
+    const copied = client.copyPresetPolicy(source, target);
+    const draftPolicy = plain(client.copiedDraftPolicy(copied, () => "g-test-key"));
+    assert.deepEqual(draftPolicy, {
+      disabled: [],
+      groups: [{ name: "组", patterns: ["alpha"], _key: "g-test-key" }],
+      mode: "mcp",
+    });
+    assert.equal("keepAfterCompaction" in draftPolicy, false);
+  });
 });
