@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.6] - 2026-12-26
+
+### Fixed
+
+- 修复 1.8.5 中 `offeredByLoader()` 在 0.3 的 `getAll()` 兼容包装内重入递归、把 Host 主线程占满导致新建会话卡住的问题（issue #22）：`getAll` 的声明过滤会经 `declarationHidden → deniedLoaderOfferedNames → offeredByLoader` 回读官方按需加载器目录，而它自己收集定义时又会在没有 `guidance` 的 scope（没有按需加载器，或 `load_tools` 被分组/禁用 `restrict` 隐藏后）回退到同一个被包装的 `getAll`，再次触发声明过滤，无限递归。`offeredByLoader()` 现在在读取定义来源前先以空 Map 占位缓存，重入调用直接拿到占位结果，不再展开下一轮；真实目录在收集完成后填入同一个 Map，收集抛错时才清掉占位缓存。新增 `tests/offered-by-loader-reentrancy.test.mjs` 覆盖无加载器和 `load_tools` 被关闭组隐藏两种路径，并验证打开组后 `load_tools` 与已加载工具仍一起恢复。
+
 ## [1.8.5] - 2026-12-24
 
 ### Fixed

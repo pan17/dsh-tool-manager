@@ -141,7 +141,15 @@ export class ToolPolicyRuntime {
   private restoreSchemasBridge?: () => void;
   /** The registry instance the observed schemas belong to. */
   private presetsInstance?: AgentPresetsLike;
-  /** Cached `loaderName -> offered public tool names` map, invalidated on `tools/change`. */
+  /**
+   * Cached `loaderName -> offered public tool names` map, invalidated on `tools/change`.
+   *
+   * The empty map is published before its sources are read. Reading a source
+   * can re-enter the 0.3 `getAll()` wrapper, whose declaration filter asks for
+   * this same map (`declarationHidden` -> `deniedLoaderOfferedNames`); that
+   * re-entrant call has to see the placeholder instead of collecting again
+   * (issue #22).
+   */
   private offeredByLoaderCache?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Whether the 0.3 root-registry compatibility layer is active. */
   private registryCompat = false;
@@ -429,17 +437,25 @@ export class ToolPolicyRuntime {
   /** Cached map from official `load_tools` public name to the tools it offers. */
   private offeredByLoader(): ReadonlyMap<string, ReadonlySet<string>> {
     if (this.offeredByLoaderCache !== undefined) return this.offeredByLoaderCache;
-    const sources = collectDefinitionSources(this.hostTools(), undefined);
-    for (const state of this.states.values()) {
-      const scopedTools = state.agent.ctx.get<ToolRuntimeLike>("tools");
-      if (scopedTools) sources.push(...collectDefinitionSources(scopedTools, state.agent));
-    }
     const byLoader = new Map<string, ReadonlySet<string>>();
-    for (const [loaderName, offered] of inspectOfficialOnDemand(sources).offeredByLoader) {
-      byLoader.set(loaderName, offered);
-    }
+    // Publish the placeholder before reading definitions: collectDefinitionSources
+    // may fall back to the patched getAll(), whose declaration filter calls back
+    // into offeredByLoader(). Without the placeholder that is unbounded recursion.
     this.offeredByLoaderCache = byLoader;
-    return byLoader;
+    try {
+      const sources = collectDefinitionSources(this.hostTools(), undefined);
+      for (const state of this.states.values()) {
+        const scopedTools = state.agent.ctx.get<ToolRuntimeLike>("tools");
+        if (scopedTools) sources.push(...collectDefinitionSources(scopedTools, state.agent));
+      }
+      for (const [loaderName, offered] of inspectOfficialOnDemand(sources).offeredByLoader) {
+        byLoader.set(loaderName, offered);
+      }
+      return byLoader;
+    } catch (error) {
+      if (this.offeredByLoaderCache === byLoader) this.offeredByLoaderCache = undefined;
+      throw error;
+    }
   }
 
   /**
