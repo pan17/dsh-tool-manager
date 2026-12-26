@@ -1,6 +1,6 @@
 {
   "name": "dsh-tool-manager",
-  "version": "1.8.6",
+  "version": "1.9.0",
   "description": "Manage DSH agent tools per preset with on-demand groups or MCP-style tool_find loading",
   "type": "module",
   "files": [
@@ -38,8 +38,8 @@
     "typescript": "^5.5.0"
   },
   "engines": {
-    "node": ">=24.9.0",
-    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.4.0-alpha.1 <0.5.0-0"
   },
   "dsh": {
     "client": {

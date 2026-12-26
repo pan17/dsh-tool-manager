@@ -4,7 +4,7 @@
 
 A simple, easy-to-use tool manager for DeepSeek Harness (DSH).
 
-**Compatible with DSH `>=0.3.0-rc.1 <0.4.0-0`.** Stay on `1.6.0` for 0.2.x, and on `1.2.11` for anything older.
+**Compatible with DSH `>=0.4.0-alpha.1 <0.5.0-0`.** Stay on `1.8.5` for 0.3.x, on `1.6.0` for 0.2.x, and on `1.2.11` for anything older.
 
 It helps you:
 
@@ -129,7 +129,7 @@ These are estimates for judging context pressure, not billing; non-ASCII text su
 
 ## Installation
 
-Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`**, verified on **0.3.0-rc.1**. The plugin keeps both the 0.2.x executor path and the 0.3.x root-registry compatibility layer, but its package manifest only admits 0.3.0-rc.1 up to (but not including) 0.4.0-0; 0.2.x users should use `1.6.0` and older DSH users `1.2.11`. DSH `0.3.0` requires Node.js `^24.22.3 || >=26.13.1`, so upgrade Node.js before upgrading DSH.
+Requires DeepSeek Harness **`>=0.4.0-alpha.1 <0.5.0-0`**, verified on **0.4.0-alpha.1**. The plugin keeps both the 0.2.x executor path and the 0.3.x/0.4.x root-registry compatibility layer, but its package manifest only admits 0.4.0-alpha.1 up to (but not including) 0.5.0-0; 0.3.x users should use `1.8.5`, 0.2.x users `1.6.0`, and older DSH users `1.2.11`. DSH `0.4.0` requires Node.js `^24.22.3 || >=26.13.1`, so upgrade Node.js before upgrading DSH.
 
 > When upgrading from DSH `0.2.1` to `0.2.2`, first remove the `tools.mode` setting or the `DSH_TOOLS_MODE` environment variable from the profile: `0.2.2` deleted that setting and keeping it makes DSH fail to start. This plugin does not use it.
 
