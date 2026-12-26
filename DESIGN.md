@@ -75,7 +75,7 @@ DSH 的 section 注册只有 `name` / `order` / `text` / `interpolate`，没有�
 
 若某 `tool:<族名>` 的 callback/模块声明无法恢复（例如插件动态拼接 section 名或工具名），该段回退到旧行为（按 label 自身判定），不会误删。恢复只会记录同一 plugin entry 的显式声明；任何成员可见都会保留，因此最坏情况是多留一段，不会删掉仍有效的说明。包装器只观察、不改写调用语义，且按原型各装一次；观察结果放在 `globalThis`（与 §2.6 的跨重载内存同一原则），插件重载不丢。
 
-### 2.2.3 0.3.0 起改接 root tool registry
+### 2.2.3 0.3.0 起（0.4.x 同形）改接 root tool registry
 
 0.3.0 删除了 `ToolsService.resolve()`、`schemas()`、`definitions()`、`executable()` 与 `selectExecutor()`。每个模型步骤由 `ToolStep.capture()` 直接读 `ToolsService.getAll(agent)`：这份列表同时是模型声明、`ToolStep.declares()` 的执行边界和原生派发查找的输入。PTC 则把根注册表换成 `PtcToolRegistry`：程序绑定由 `PtcToolRegistry.bindings(scope, toolStep)` 提供，SDK 文本由 `PtcToolRegistry.renderSdk(toolStep)` 生成，两者不再经过 `ToolsService.schemas()`。
 
@@ -87,6 +87,8 @@ DSH 的 section 注册只有 `name` / `order` / `text` / `interpolate`，没有�
 - 包装 `PtcToolRegistry` 根的 `bindings()` 与 `renderSdk()`：`bindings()` 过滤关闭/禁用名称但保留 MCP 组内绑定，`renderSdk()` 再按声明集过滤 SDK 文本。这样 PTC 程序能调用组内工具，模型读到的 SDK 却没有它们。
 - `system-prompt/assemble` 在 0.3.x 收到 `PromptPresentation`，省略 section 不会撤回已 commit 的段落；兼容路径把隐藏段落写成空 `text`，由 admission fold 生成 retirement 更新。
 - `ToolsService.getAll()` 每次读取前调用一次轻量 baseline 刷新，补上 0.2.x `resolve()` 包装里的热装工具核对；0.3.x 的 root 读取失败会安全回退为“守卫仍拦截，声明可能多留一个步骤”。
+
+DSH `0.4.0-alpha.1` 未改动本节描述的这条 root registry 路径，因此 0.3 兼容层原样适用，插件逻辑无需改动。
 
 旧宿主仍走原来的 `resolve()` / `schemas()` 包装；0.3 路径只在检测到新 surface 时启用。两套路径共享同一份 `ToolPolicyRuntime`、`denyNames()`、MCP 分组和 PTC 定价逻辑。
 

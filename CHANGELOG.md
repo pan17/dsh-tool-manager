@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.9.0] - 2026-12-26
+
+### Changed
+
+- 适配 DSH `0.4.0-alpha.1`：`engines.dsh` 改为 **`>=0.4.0-alpha.1 <0.5.0-0`**，`engines.node` 对齐 DSH 0.4 的 `^24.22.3 || >=26.13.1`；0.3.x 用户继续使用 `1.8.5`。DSH 0.4.0-alpha.1 的 root tool registry 与 0.3 同形（`ToolsService.getAll()`、私有 `selectBaseRoot()`/`selectRoot()`、`restrict()`/`guard()` 签名不变），`system-prompt/assemble` 仍交付 `PromptPresentation`，`agentPresets` 的 `mount`/`recompose`/`select`/`acquireScope`/`composedPreset`/`presetForSession`/`compositionInventory` 与 `agents.create`/`resume`（`meta.agentPreset`/`origin`）均保持，`agent/pre-step` 仍由融合分发把 `agent` 注入载荷，`user/message` 仍只要求 `source.kind` 为非空字符串，因此 0.3 兼容层原样适用，插件逻辑无需改动。
+
 ## [1.8.6] - 2026-12-26
 
 ### Fixed
