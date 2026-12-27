@@ -90,6 +90,10 @@ DSH 的 section 注册只有 `name` / `order` / `text` / `interpolate`，没有�
 
 旧宿主仍走原来的 `resolve()` / `schemas()` 包装；0.3 路径只在检测到新 surface 时启用。两套路径共享同一份 `ToolPolicyRuntime`、`denyNames()`、MCP 分组和 PTC 定价逻辑。
 
+### 2.2.4 0.4.0 的兼容面
+
+0.4.0 没有改掉 0.3 的 root tool registry 结构：`ToolStep.capture()` / `declares()`、`ToolsService.getAll()` / `execute()` / `guard()` / `restrict()`、`PtcToolRegistry.bindings(scope, toolStep)` / `renderSdk(toolStep)`、`agent/pre-step` 的载荷和 `system-prompt/assemble` 的 `PromptPresentation` 都与 0.3.5 相同，所以 §2.2.3 的兼容层不需要新分支。0.4.0 的 PTC 变化在文本层：`tools:sdk` 段落改为每个工具一个小节（说明、入参和 `tools.<name>` 签名），`tools:ptc-only` 仍是单独一段。`renderSdk(toolStep)` 仍从 `this.bindings(agent, toolStep)` 读绑定，兼容层照旧用声明集过滤后经代理重新渲染，因此按需组、禁用和隐藏 `run_code` 时 SDK 文本与 0.3 一致；`ptcSections()` 读 `tools:ptc-only` 的函数式 `text` 也照旧拿到指令文本。0.4.0 移除的 `agentCarrier`、`agent/request-error` 以及 workflow / ralph 工具插件都没有使用。
+
 ### 2.3 每个模型 step 都重新组装工具目录
 
 Agent loop 在 `preStep()` 中**先** `systemPrompt.assemble()`，**再**跑 `agent/pre-step` waterfall。因此：
@@ -224,7 +228,7 @@ interface ToolManagerSettings {
 
 组名与描述由一条 notice 注入，`tool_find({ group })` 只读地返回整组每个工具的完整 JSON Schema，读取本身不改变任何会话状态。
 
-实现落点（以下 1–4 是 DSH 0.2.x 的路径；DSH 0.3.x 的等价路径见 §2.2.3）：
+实现落点（以下 1–4 是 DSH 0.2.x 的路径；DSH 0.3.x / 0.4.x 的等价路径见 §2.2.3）：
 
 1. `tools.resolve()` 的包装返回自定义 `ResolvedToolSet`，其 `view()` 给出 `ReachableView`：`Symbol.iterator` / `size` / `keys` / `values` / `entries` 只列声明集合，`get` / `has` 额外命中组内工具。DSH 读声明时靠迭代，原生派发靠 `tools.executable()` → `get()`，两条路自然分开。
 2. 不调用 `restrict()`：组内工具必须留在注册表里才能被 `get()` 命中；`disabled` 由步骤集合与 guard 双重拦截。

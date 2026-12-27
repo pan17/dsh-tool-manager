@@ -3,6 +3,17 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.9.0] - 2026-12-27
+
+### Changed
+
+- 适配 DSH `0.4.0-rc.1`：包声明兼容范围放宽为 **`>=0.3.0-rc.1 <0.5.0-0`**（0.2.x 继续使用 `1.6.0`）。0.4.0 的 root tool registry 与 0.3 保持同一套接口——`ToolStep.capture()` / `declares()`、`ToolsService.getAll()` / `execute()` / `guard()` / `restrict()`、`PtcToolRegistry.bindings(scope, toolStep)` / `renderSdk(toolStep)`、`agent/pre-step` 与 `system-prompt/assemble` 的 `PromptPresentation`——`src/registry-compat.ts` 的兼容层不需要新分支。0.4.0 移除的 `agentCarrier`、`agent/request-error` 和 workflow / ralph 工具本插件都没有使用。0.4.0 把 PTC 的 `tools:sdk` 提示词段落改成按工具分节（说明、入参和 `tools.<name>` 签名）；`tools:ptc-only` 指令段和 `renderSdk()` 的按策略重新渲染路径不变，按需组折叠、禁用和隐藏 `run_code` 时 SDK 文本仍只列出可见绑定，token 估算按新的逐工具分节计价。
+- 已在真实的 DSH `0.4.0-rc.1`（`web` profile）上验证插件加载与设置页：`/tool-manager/api/snapshot` 返回 5 个 Preset（standard 36、chat 1、ptc 35、minimal 7、cordis 36 个工具，原生与 PTC 两种传输），保存按需分组及 `models` / `repair` / `notices` 接口正常；同一组读数在 `0.3.0-rc.5` 上回归一致（0.4 已移除的 `workflow` 工具除外）。
+
+### Added
+
+- 新增两个 DSH 0.4 形状的 `registry-compat` 回归用例：按 `ToolStep` 固定 `bindings()` 的 PTC 根在声明过滤和逐工具分节 `renderSdk()` 下的行为，以及 `tools:ptc-only` 段落记录的 `text` 为函数时的读取。
+
 ## [1.8.6] - 2026-12-26
 
 ### Fixed

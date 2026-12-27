@@ -115,4 +115,86 @@ describe("ToolRegistryCompat", { concurrency: false }, () => {
     assert.match(executor.renderSdk(definitions), /visible,grouped,disabled/);
     deactivateToolRegistryCompat(h);
   });
+
+  it("filters a 0.4-style PTC root whose bindings pin per ToolStep", () => {
+    const definitions = [tool("visible"), tool("grouped"), tool("disabled")];
+    const runCode = tool("run_code");
+    const pinned = new WeakMap();
+    const root = {
+      getAll: () => [runCode],
+      get: (name) => (name === "run_code" ? runCode : undefined),
+      bindings(scope, toolStep) {
+        if (toolStep === undefined) return definitions;
+        let stepBindings = pinned.get(toolStep);
+        if (stepBindings === undefined) {
+          stepBindings = [...definitions];
+          pinned.set(toolStep, stepBindings);
+        }
+        return stepBindings;
+      },
+      renderSdk(toolStep) {
+        const blocks = this.bindings(toolStep.agent, toolStep).map((item) => (
+          "Available `run_code` tool `" + item.name + "`:\n" + item.description
+          + "\n```ts\ntools." + item.name + ": (args: {}) => Promise<unknown>\n```"
+        ));
+        return "## Writing code for run_code\n\n" + blocks.join("\n\n");
+      },
+      declaredBy(toolStep) {
+        return toolStep.declarations.includes(runCode);
+      },
+    };
+    const tools = new NewToolsService(root);
+    const agent = { id: "agent" };
+    const h = hooks(agent);
+    installToolRegistryCompat(tools);
+    activateToolRegistryCompat(h);
+    assert.deepEqual(tools.schemas(agent).map((item) => item.name), ["visible", "grouped", "disabled"]);
+    const step = { agent, declarations: tools.getAll(agent) };
+    assert.deepEqual(step.declarations.map((item) => item.name), ["run_code"]);
+    assert.equal(root.declaredBy(step), true);
+    assert.deepEqual(root.bindings(agent, step).map((item) => item.name), ["visible", "grouped"]);
+    const sdk = root.renderSdk(step);
+    assert.match(sdk, /Available `run_code` tool `visible`:/);
+    assert.doesNotMatch(sdk, /`grouped`|`disabled`/);
+    const executor = tools.selectExecutor(agent);
+    assert.match(executor.renderSdk(definitions), /`visible`[\s\S]*`grouped`[\s\S]*`disabled`/);
+    deactivateToolRegistryCompat(h);
+  });
+
+  it("reads a 0.4 tools:ptc-only section record whose text is a function", () => {
+    const definitions = [tool("visible")];
+    const runCode = tool("run_code");
+    const root = {
+      getAll: () => [runCode],
+      get: () => runCode,
+      bindings: () => definitions,
+      renderSdk: () => "sdk",
+    };
+    const tools = new NewToolsService(root);
+    tools.ctx = {
+      get(name) {
+        if (name !== "systemPrompt") return undefined;
+        return {
+          layers: {
+            global: {
+              sections: new Map([["tools:ptc-only", [{
+                definition: {
+                  text: ({ toolStep }) => (
+                    toolStep.declarations.includes(runCode) ? "`run_code` is the only tool you can call directly" : ""
+                  ),
+                },
+              }]]]),
+            },
+          },
+        };
+      },
+    };
+    const agent = { id: "agent" };
+    const h = hooks(agent);
+    installToolRegistryCompat(tools);
+    activateToolRegistryCompat(h);
+    const executor = tools.selectExecutor(agent);
+    assert.deepEqual(executor.sections.map((section) => section.text), ["`run_code` is the only tool you can call directly"]);
+    deactivateToolRegistryCompat(h);
+  });
 });

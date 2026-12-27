@@ -4,7 +4,7 @@
 
 A simple, easy-to-use tool manager for DeepSeek Harness (DSH).
 
-**Compatible with DSH `>=0.3.0-rc.1 <0.4.0-0`.** Stay on `1.6.0` for 0.2.x, and on `1.2.11` for anything older.
+**Compatible with DSH `>=0.3.0-rc.1 <0.5.0-0`.** Stay on `1.6.0` for 0.2.x, and on `1.2.11` for anything older.
 
 It helps you:
 
@@ -28,7 +28,7 @@ The Web UI lets you control whether each tool is available.
 
 A disabled tool is hidden from the model's tool list and cannot be called by the current Agent.
 
-> DSH `0.2.2` changed the prompt-assembly interface, so the plugin now filters the tool set of every step: whether a tool is registered by a Preset, by MCP or by a plugin into the Agent's own scope, a disabled tool — or one collapsed into an on-demand group — never reaches the model's tool list and cannot be called. DSH `0.3.0` replaced the executor with a root tool registry, so the plugin projects 0.3's `ToolsService.getAll()` / `ToolStep` / PTC `bindings()` / `renderSdk()` back onto the same policy through a feature-detecting compatibility layer, keeping 0.2.x and 0.3.x behaviour identical.
+> DSH `0.2.2` changed the prompt-assembly interface, so the plugin now filters the tool set of every step: whether a tool is registered by a Preset, by MCP or by a plugin into the Agent's own scope, a disabled tool — or one collapsed into an on-demand group — never reaches the model's tool list and cannot be called. DSH `0.3.0` replaced the executor with a root tool registry, so the plugin projects 0.3's `ToolsService.getAll()` / `ToolStep` / PTC `bindings()` / `renderSdk()` back onto the same policy through a feature-detecting compatibility layer, keeping 0.2.x and 0.3.x behaviour identical. DSH `0.4.0` keeps the same root tool registry and `PromptPresentation` interfaces (the PTC `tools:sdk` section is now split per tool but is still produced by `renderSdk()`), so the compatibility layer needs no new branch.
 
 The prompt sections that introduce those tools disappear with them: per-tool sections `tool:<name>`, sections registered by family name (`tool:jobs`, `tool:goal`, `tool:session-query`, `tool:pty`, `tool:schedule`), the MCP server's own section (`mcp:<server>`), and the `mcp-resource-servers` resource hint. The unit of judgement is the tool family: a section stays while any tool in its family is available and is removed only when the whole family is hidden. Family sections are attributed to the tools the plugin entry that registered the section declares and registers; when the default Preset mounted before this plugin, that attribution is recovered exactly from the callback/effect order of the surviving Cordis fibers and the module's function declarations, and if the default Preset mounts after this plugin starts, it is lazily recovered on the next prompt assembly that sees the layer change. The plugin never reads section bodies and keeps no fixed tool list. Folding is decided per Preset policy, so it also applies in sessions where the tool surface was already trimmed upstream, such as delegated subagents.
 
@@ -98,7 +98,7 @@ At the top of the settings page a Preset's **Loading mode** can be switched to *
 - **Provider limits**: MCP on-demand relies on the model being able to emit tool names that were never declared. Some providers (OpenCode Go, for instance) restrict tool call names to declared tools, and there the model can only keep calling `tool_find` without ever reaching the group members; use the **Default** loading mode in that case.
 - The hint is injected once when the group list (names and descriptions) changes, and costs nothing on every other step.
 - Tool arguments are still validated by each tool's own schema, and guards, approvals, timeouts and telemetry are all native.
-- **Both transports are supported**: under DSH 0.2.x, native tool-calling separates declaration from dispatch through the per-step set returned by `tools.resolve()`; under DSH 0.3.x, `ToolsService.getAll()` filters declarations and the `ToolStep` execution boundary controls dispatch, while PTC's `bindings()` / `renderSdk()` separate in-program bindings from the SDK text. The `tools` namespace inside a PTC program is bound from the real schemas, so group members **are absent from the generated SDK text yet still bound in-program** (`await tools.name()` works, with real-schema validation and logging). Under either transport group members stay out of the tool list the model reads.
+- **Both transports are supported**: under DSH 0.2.x, native tool-calling separates declaration from dispatch through the per-step set returned by `tools.resolve()`; under DSH 0.3.x / 0.4.x, `ToolsService.getAll()` filters declarations and the `ToolStep` execution boundary controls dispatch, while PTC's `bindings()` / `renderSdk()` separate in-program bindings from the SDK text. The `tools` namespace inside a PTC program is bound from the real schemas, so group members **are absent from the generated SDK text yet still bound in-program** (`await tools.name()` works, with real-schema validation and logging). Under either transport group members stay out of the tool list the model reads.
 - PTC token figures still price "all tools resident", i.e. they assume every group member's full SDK block is in the text. The MCP projection is not actually written into the SDK, so PTC row values are an **upper bound**, not the real cost of MCP mode.
 
 ```json
@@ -129,7 +129,7 @@ These are estimates for judging context pressure, not billing; non-ASCII text su
 
 ## Installation
 
-Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`**, verified on **0.3.0-rc.1**. The plugin keeps both the 0.2.x executor path and the 0.3.x root-registry compatibility layer, but its package manifest only admits 0.3.0-rc.1 up to (but not including) 0.4.0-0; 0.2.x users should use `1.6.0` and older DSH users `1.2.11`. DSH `0.3.0` requires Node.js `^24.22.3 || >=26.13.1`, so upgrade Node.js before upgrading DSH.
+Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.5.0-0`**, verified on **0.4.0-rc.1** and **0.3.0-rc.5**. The plugin keeps both the 0.2.x executor path and the 0.3.x root-registry compatibility layer, but its package manifest only admits 0.3.0-rc.1 up to (but not including) 0.5.0-0; 0.2.x users should use `1.6.0` and older DSH users `1.2.11`. DSH `0.3.0` onward requires Node.js `^24.22.3 || >=26.13.1`, so upgrade Node.js before upgrading DSH.
 
 > When upgrading from DSH `0.2.1` to `0.2.2`, first remove the `tools.mode` setting or the `DSH_TOOLS_MODE` environment variable from the profile: `0.2.2` deleted that setting and keeping it makes DSH fail to start. This plugin does not use it.
 
