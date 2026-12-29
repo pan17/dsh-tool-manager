@@ -218,6 +218,7 @@ interface ToolManagerSettings {
 - WebUI 和 Host 保存接口都禁止保存空组（按未禁用成员计算）。旧配置中的空组或冲突组仍会在设置页中标为无效，供用户修复或删除；
 - 保存校验与设置页必须读**同一份**工具目录：standing composition 与 Agent 作用域注册（探针 + 运行中 Agent 观测）的并集。只读 standing 会把 `@deepseek-ai/dsh-schedule` 注入每个 root Agent 的 `schedule_*`、以及 `modelSelectionSettings` 注入的 `subagent` 判成不存在，从而拒绝一个页面能列出、运行时也能正常打开的组。只有真正读不到 standing composition 时才跳过该校验。
 - 但这份并集不包括**部署级未限定库存**：它是为 dsh-browser-cdp 这类 Agent 级懒注入注册补的全量名单。Preset 的 composition rows 里启用了自己的 `@deepseek-ai/dsh-tool-registry-native` 根时（内置 `chat` 用它的 `allow` 只留 `web_search` / `web_fetch`），该根替换了部署根，未限定库存里的名字被 `allow` 过滤、Agent 永远拿不到，页面也不得把它们算进目录。`buildSnapshot` 按 rows 传入 `hostInventory: false`，`visiblePresetToolNames` 与自动分组 / 建议分组读同一份过滤结果；没有自有根的 Preset 照旧并入库存。
+- **插件按需**（`ToolSchemaView.pluginOnDemand`）：只在部署级未限定库存里出现、任何 scope 读（standing composition、探针、live baseline）都没返回过的工具，不再计入常驻。它们由插件自己按 Agent 状态注入（`AgentToolRegistry` 的 per-Agent `added` 名单，或 `tools.include()` 的闭包可见性），DSH 没有「按需披露」的正式元数据，只能从「未限定库存 − 任何 scope 可见」的差集推断。`observedSchemasFor` 在并入库存时给这类新名字打标；`createPresetCatalog.schemasFor` 对探针/实时已见的名字清掉标记，`buildSnapshot` 对 standing 已见的名字清掉。页面以「插件按需」徽标、筛选与统计卡展示，`presetTokenStats` 的 `pluginOnDemandTools` / `pluginOnDemandTokens` 单独入桶，不再计入 `alwaysOn*`。全局 `tools.register` 的 `remote_list_hosts` 仍是常驻。插件按需工具仍可照常分组或关闭：`eligibleGroupTools` 不排除它们，`policy.disabled` 与各组的 `loading` / `disabled` 照常生效。
 
 ### 3.4 MCP 模式
 
@@ -294,7 +295,7 @@ DSH 内置文件/Web 等工具 guidance 会通过 `ctx.tools.get(name, scope)` �
 - 同源 HTTP endpoint 提供 snapshot/save；
 - 保存携带文件存储 revision，拒绝 stale write，并以临时文件原子替换；
 - WebUI 不直接编辑 `agent.cordis.yml`，因此绝不会损坏 shipped preset；
-- 设置页支持搜索、常驻/按需/关闭筛选、组内筛选勾选、以及 orphan disable 清理；
+- 设置页支持搜索、常驻/按需/插件按需/关闭筛选、组内筛选勾选、以及 orphan disable 清理；
 - 设置页按 DSH 的 4 字符/token 口径显示工具与分组的常驻 token 估算：工具行显示单工具 schema 价格（已关闭工具显示开启后的潜在值），组标题显示「组内 schema − 关闭态目录行」的收起净省，`off` 组改为「已关闭 N 个工具」而不显示 token，五个统计卡片各自附带 token 小字（总量合计、分组收起可省、常驻每轮、按需 schema 合计、已关闭关闭可省），悬停说明写出「按需工具 schema 毛额 − 关闭态目录行 = 分组净省」的完整算式；
 - 设置页支持把当前 Preset 的整份策略（全部组，含每组 `loading` 与 `disabled` + 关闭清单 + `keepAfterCompaction`）复制到多个其他 Preset：目标配置整份覆盖，按目标实际工具裁剪组员、跳过空组，只修改页面草稿，保存时仍走同一份 `/save` 校验；加载模式（`mode`）属于目标 Preset 自身，复制既不继承源、也不重置目标，页面在复制对话框里写明并逐行标出目标保留的模式；`keepAfterCompaction` 属于策略而非加载方式，随源一起复制（源未设置时清空目标旧值），确认时草稿由 `copiedDraftPolicy` 从 `policyPayload` 统一投影生成；不引入全局策略桶，也不改变 `tool-manager.json` 的 `presets` 结构；
 - 设置页支持一键重置当前 Preset 的整份策略：清空全部组和关闭清单，恢复为所有工具常驻、未分组，加载模式与 `keepAfterCompaction` 保持不变；同样只修改页面草稿，保存后生效；

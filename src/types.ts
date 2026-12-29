@@ -120,6 +120,13 @@ export interface ToolSchemaView {
   parameters: Record<string, unknown>;
   /** Estimated resident tokens for this tool's schema, when supplied by a snapshot. */
   tokens?: number;
+  /**
+   * The catalog knows this tool only from the deployment-wide unscoped host
+   * inventory: no scope-resolved read (Preset scope, probe Agent, live Agent
+   * baseline) ever returned it. A plugin adds such a tool to an Agent on its
+   * own cue, so tool-manager can neither group nor disable it.
+   */
+  pluginOnDemand?: boolean;
 }
 
 /**
@@ -148,6 +155,9 @@ export interface PresetTokenStats {
   onDemandSavings: number;
   disabledTools: number;
   disabledTokens: number;
+  /** Tools whose only catalog source is the unscoped host inventory. */
+  pluginOnDemandTools: number;
+  pluginOnDemandTokens: number;
 }
 
 export interface ResolvedGroupView {

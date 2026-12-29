@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- 设置页新增「插件按需」状态：只在部署级未限定库存（unscoped host inventory）里出现、任何 scope 读都没返回过的工具，不再显示为「常驻」。它们是插件自己按 Agent 状态注入的：`dsh-tool-agent-team` 的四个 `team_task_*`（`AgentToolRegistry` 的 per-Agent `added` 名单）和 `ds-harness-remote` 的 `remote_list_workspaces` / `remote_list_host_web_services` / `remote_upload_file`（`tools.include()` 的闭包可见性）。`observedSchemasFor` 在并入 host inventory 时只给这类新名字打 `pluginOnDemand` 标记，`buildSnapshot` 投影进 `ToolSchemaView.pluginOnDemand`；页面用「插件按需」徽标和筛选区分，并从常驻工具计数中排除（`pluginOnDemandTools` / `pluginOnDemandTokens`）。DSH 没有「按需披露」的正式元数据，这份判定是「未限定库存 − 任何 scope 可见」的推断；全局 `tools.register` 的入口工具 `remote_list_hosts` 仍是常驻。插件按需工具仍可照常分组或关闭。新增 `tests/plugin-on-demand-catalog.test.mjs`。
+
 ## [1.9.0] - 2026-12-27
 
 ### Changed

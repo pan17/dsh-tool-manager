@@ -449,6 +449,7 @@ window.__ModuleLoader__.load({
 			let ungroupedTools = 0;
 			let onDemandTools = 0;
 			let disabledTools = 0;
+			let pluginOnDemandTools = 0;
 			for (const tool of preset.tools || []) {
 				if (disabled.has(tool.name)) {
 					disabledTools += 1;
@@ -456,7 +457,8 @@ window.__ModuleLoader__.load({
 				}
 				const owner = groups.find((group) => matchingTools([tool], group.patterns).length > 0);
 				if (!owner) {
-					ungroupedTools += 1;
+					if (tool.pluginOnDemand === true) pluginOnDemandTools += 1;
+					else ungroupedTools += 1;
 					continue;
 				}
 				const groupDisabled = Array.isArray(owner.disabled) ? owner.disabled : [];
@@ -465,7 +467,7 @@ window.__ModuleLoader__.load({
 				else if (loading === "ondemand") onDemandTools += 1;
 				else ungroupedTools += 1;
 			}
-			return { totalTools: (preset.tools || []).length, groupCount: groups.length, ungroupedTools, onDemandTools, disabledTools };
+			return { totalTools: (preset.tools || []).length, groupCount: groups.length, ungroupedTools, onDemandTools, disabledTools, pluginOnDemandTools };
 		}
 		// Token estimates mirror the Host's `@deepseek-ai/dsh-token-meter/estimate`
 		// (4 characters per token) so the editor updates live while groups are
@@ -575,11 +577,13 @@ window.__ModuleLoader__.load({
 			const alwaysOn = [];
 			const onDemand = [];
 			const disabledTools = [];
+			const pluginOnDemandTools = [];
 			for (const tool of allTools) {
 				const owner = owners.get(tool.name);
 				const groupOff = owner !== undefined && (groupLoading(owner) === "off" || groupDisabled(owner).includes(tool.name));
 				if (disabled.has(tool.name) || groupOff) disabledTools.push(tool);
 				else if (owner !== undefined && groupLoading(owner) === "ondemand") onDemand.push(tool);
+				else if (owner === undefined && tool.pluginOnDemand === true) pluginOnDemandTools.push(tool);
 				else alwaysOn.push(tool);
 			}
 			let onDemandTokens = 0;
@@ -609,6 +613,8 @@ window.__ModuleLoader__.load({
 				onDemandSavings,
 				disabledTools: disabledTools.length,
 				disabledTokens: additive ? resident(disabledTools) : estimateToolsTokens(disabledTools),
+				pluginOnDemandTools: pluginOnDemandTools.length,
+				pluginOnDemandTokens: additive ? resident(pluginOnDemandTools) : estimateToolsTokens(pluginOnDemandTools),
 			};
 		}
 		function groupTokenEstimates(preset) {
@@ -1559,7 +1565,8 @@ window.__ModuleLoader__.load({
 					if (owner && groupLoading(owner) === "off") return false;
 					return toolDisabled(preset, tool.name);
 				}
-				if (filter === "live") return !toolDisabled(preset, tool.name) && !grouped.has(tool.name);
+				if (filter === "live") return !toolDisabled(preset, tool.name) && !grouped.has(tool.name) && tool.pluginOnDemand !== true;
+				if (filter === "plugin") return tool.pluginOnDemand === true && !toolDisabled(preset, tool.name) && !grouped.has(tool.name);
 				return !grouped.has(tool.name);
 			});
 			const orphans = (preset.policy.disabled || []).filter((name) => !(preset.tools || []).some((tool) => tool.name === name));
@@ -1705,7 +1712,7 @@ window.__ModuleLoader__.load({
 					}),
 					h("span", null,
 						h("div", { className: "tm_tool_name" }, tool.name,
-							enabled ? h("span", { className: "tm_badge live" }, tr("常驻")) : h("span", { className: "tm_badge off" }, tr("关闭")),
+							!enabled ? h("span", { className: "tm_badge off" }, tr("关闭")) : tool.pluginOnDemand === true ? h("span", { className: "tm_badge cold", title: tr("由插件按需加入：不在常驻工具表里，只在插件需要时出现") }, tr("插件按需")) : h("span", { className: "tm_badge live" }, tr("常驻")),
 							owner && filter === "disabled"
 								? h("span", null,
 									h("span", { className: "tm_group_ref" }, tr("所属组：")),
@@ -2330,6 +2337,12 @@ window.__ModuleLoader__.load({
 								tokens: formatTokenAmount(tokenStats.onDemandTokens),
 								catalog: formatTokenAmount(onDemandCatalogTokens),
 							})],
+							...(tokenStats.pluginOnDemandTools > 0
+								? [[tr("插件按需工具"), stats.pluginOnDemandTools, formatTokenAmount(tokenStats.pluginOnDemandTokens) + " tok", tr("插件按需的 {count} 个工具只在插件需要时才加入当前 Agent（例如发现远端主机后）；不在常驻工具表里，合计 {tokens} tok", {
+									count: tokenStats.pluginOnDemandTools,
+									tokens: formatTokenAmount(tokenStats.pluginOnDemandTokens),
+								})]]
+								: []),
 							[tr("已关闭工具"), stats.disabledTools, formatTokenAmount(tokenStats.disabledTokens) + " tok", tr("已关闭的 {count} 个工具关闭可省 {tokens} tok/轮", {
 								count: tokenStats.disabledTools, tokens: formatTokenAmount(tokenStats.disabledTokens),
 							})],
@@ -2343,7 +2356,7 @@ window.__ModuleLoader__.load({
 					h("div", { className: "tm_row", style: { padding: "10px 14px" } },
 						h("input", { className: "tm_input", value: query, placeholder: tr("搜索工具名、描述或组名"), onChange: (e) => setQuery(e.target.value) }),
 						h("div", { className: "tm_filters" },
-							[["all", tr("全部")], ["live", tr("常驻")], ["cold", tr("按需")], ["disabled", tr("已关闭")]].map(([id, label]) =>
+							[["all", tr("全部")], ["live", tr("常驻")], ["cold", tr("按需")], ["plugin", tr("插件按需")], ["disabled", tr("已关闭")]].map(([id, label]) =>
 								h("button", { key: id, className: "tm_chip" + (filter === id ? " active" : ""), onClick: () => setFilter(id) }, label),
 							),
 						),
@@ -2431,6 +2444,10 @@ window.__ModuleLoader__.load({
 		  "筛选后勾选要收进该组的工具。确定后会显示在按需里。": "Filter, then check the tools to gather into this group. After confirming, they appear under on-demand.",
 		  "常驻": "Resident",
 		  "按需": "On-demand",
+		  "插件按需": "Plugin on-demand",
+		  "插件按需工具": "Plugin on-demand tools",
+		  "由插件按需加入：不在常驻工具表里，只在插件需要时出现": "Added by the plugin on demand: not in the resident tool list; it appears only when the plugin needs it",
+		  "插件按需的 {count} 个工具只在插件需要时才加入当前 Agent（例如发现远端主机后）；不在常驻工具表里，合计 {tokens} tok": "The {count} plugin on-demand tools join the current Agent only when the plugin needs them (for example after a remote host is found); they are not in the resident tool list, {tokens} tok in total",
 		  "关闭": "Off",
 		  "收起": "Collapse",
 		  "展开": "Expand",
@@ -2645,6 +2662,10 @@ window.__ModuleLoader__.load({
 		  "筛选后勾选要收进该组的工具。确定后会显示在按需里。": "Отфильтруйте и отметьте инструменты, которые нужно включить в эту группу. После подтверждения они появятся в группе по требованию.",
 		  "常驻": "Постоянная",
 		  "按需": "По требованию",
+		  "插件按需": "По требованию плагина",
+		  "插件按需工具": "Инструменты по требованию плагина",
+		  "由插件按需加入：不在常驻工具表里，只在插件需要时出现": "Добавляется плагином по требованию: не в списке постоянных инструментов; появляется только когда нужен плагину",
+		  "插件按需的 {count} 个工具只在插件需要时才加入当前 Agent（例如发现远端主机后）；不在常驻工具表里，合计 {tokens} tok": "Инструменты по требованию плагина в количестве {count} подключаются к текущему агенту только когда они нужны плагину (например, после обнаружения удалённого хоста); их нет в списке постоянных инструментов; всего {tokens} tok",
 		  "关闭": "Отключена",
 		  "收起": "Свернуть",
 		  "展开": "Развернуть",
