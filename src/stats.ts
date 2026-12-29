@@ -16,9 +16,11 @@ export interface ToolCatalogStats {
   ungroupedTools: number;
   onDemandTools: number;
   disabledTools: number;
+  /** Tools whose only catalog source is the unscoped host inventory: a plugin adds them per Agent. */
+  pluginOnDemandTools: number;
 }
 
-type TokenSchema = Pick<ToolSchemaView, "name" | "description" | "parameters"> & {
+type TokenSchema = Pick<ToolSchemaView, "name" | "description" | "parameters" | "pluginOnDemand"> & {
   /** Resident tokens supplied by a snapshot's transport-aware measurement. */
   tokens?: number;
 };
@@ -109,6 +111,7 @@ export function presetTokenStats(
   const alwaysOn: TokenSchema[] = [];
   const onDemand: TokenSchema[] = [];
   const disabled: TokenSchema[] = [];
+  const pluginOnDemand: TokenSchema[] = [];
   for (const tool of tools) {
     const owner = groupForTool(policy, names, tool.name);
     if (
@@ -121,6 +124,8 @@ export function presetTokenStats(
       alwaysOn.push(tool);
     } else if (owner !== undefined) {
       onDemand.push(tool);
+    } else if (tool.pluginOnDemand === true) {
+      pluginOnDemand.push(tool);
     } else {
       alwaysOn.push(tool);
     }
@@ -147,11 +152,13 @@ export function presetTokenStats(
     onDemandSavings,
     disabledTools: disabled.length,
     disabledTokens: bucketTokens(disabled),
+    pluginOnDemandTools: pluginOnDemand.length,
+    pluginOnDemandTokens: bucketTokens(pluginOnDemand),
   };
 }
 
 export function toolCatalogStats(
-  tools: readonly Pick<ToolSchemaView, "name">[],
+  tools: readonly Pick<ToolSchemaView, "name" | "pluginOnDemand">[],
   policy: PresetToolPolicy,
 ): ToolCatalogStats {
   const disabled = new Set(policy.disabled);
@@ -164,6 +171,7 @@ export function toolCatalogStats(
   let ungroupedTools = 0;
   let onDemandTools = 0;
   let disabledTools = 0;
+  let pluginOnDemandTools = 0;
   for (const tool of tools) {
     if (disabled.has(tool.name)) {
       disabledTools += 1;
@@ -171,7 +179,8 @@ export function toolCatalogStats(
     }
     const owner = groups.find(({ group }) => group.patterns.some((pattern) => matchesPattern(tool.name, pattern)));
     if (!owner) {
-      ungroupedTools += 1;
+      if (tool.pluginOnDemand === true) pluginOnDemandTools += 1;
+      else ungroupedTools += 1;
       continue;
     }
     if (owner.loading === "off" || owner.disabled.has(tool.name)) disabledTools += 1;
@@ -185,6 +194,7 @@ export function toolCatalogStats(
     ungroupedTools,
     onDemandTools,
     disabledTools,
+    pluginOnDemandTools,
   };
 }
 

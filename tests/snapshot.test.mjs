@@ -134,6 +134,8 @@ describe("snapshot schema merging", () => {
       onDemandSavings: schemaTokens - catalogTokens,
       disabledTools: 1,
       disabledTokens: estimateToolsTokens([catalog[3]]),
+      pluginOnDemandTools: 0,
+      pluginOnDemandTokens: 0,
     });
   });
 
@@ -180,6 +182,8 @@ describe("snapshot schema merging", () => {
       onDemandSavings: 0,
       disabledTools: 1,
       disabledTokens: estimateToolsTokens([catalog[1]]),
+      pluginOnDemandTools: 0,
+      pluginOnDemandTokens: 0,
     });
   });
 

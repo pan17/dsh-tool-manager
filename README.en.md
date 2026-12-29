@@ -253,15 +253,16 @@ If you refresh or leave the site with unsaved changes, the plugin warns you so a
 
 ## Tool states
 
-The page sorts tools into three states:
+The page sorts tools into four states:
 
 | State | Meaning |
 | --- | --- |
 | Resident | Declared directly in the model's tool list and callable; resident-group members are in this state too |
 | On-demand | Hidden by default; the group must first be opened with `tool_list` (in MCP on-demand mode `tool_find` reads the schema) |
+| Plugin on-demand | Only added to the current Agent when its plugin needs it (for example after a remote host is found); not in the resident tool list, and can still be grouped or toggled here |
 | Disabled | Not shown to the model and not callable; off groups, in-group disables and Preset-level disables all land here |
 
-The page also reports totals, group count, resident tools, on-demand tools and disabled tools.
+The page also reports totals, group count, resident tools, on-demand tools, plugin on-demand tools and disabled tools.
 
 ## Configuration file
 

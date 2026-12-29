@@ -47,6 +47,10 @@ export async function buildSnapshot(
           // deployment-wide unscoped inventory must not leak into its page.
           hostInventory: !compositionDeclaresNativeRoot(composition),
         }) ?? [];
+        const standingNames = new Set(read.schemas.map((schema) => schema.name));
+        const pluginOnDemandNames = new Set(
+          observed.filter((schema) => schema.pluginOnDemand === true).map((schema) => schema.name),
+        );
         schemas = mergeSchemas(read.schemas, observed)
           .filter((schema) => (
             schema.name !== DISCOVERY_TOOL_NAME
@@ -54,7 +58,10 @@ export async function buildSnapshot(
             && schema.name !== MCP_FIND_TOOL_NAME
             && !onDemandOffered.has(schema.name)
           ))
-          .map(projectSchema);
+          .map((schema) => projectSchema(
+            schema,
+            pluginOnDemandNames.has(schema.name) && !standingNames.has(schema.name),
+          ));
       } catch (error) {
         broken = error instanceof Error ? error.message : String(error);
       }
@@ -123,10 +130,11 @@ function projectSchema(schema: {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-}): ToolSchemaView {
+}, pluginOnDemand = false): ToolSchemaView {
   return {
     name: schema.name,
     description: schema.description,
     parameters: schema.parameters,
+    ...(pluginOnDemand ? { pluginOnDemand: true } : {}),
   };
 }

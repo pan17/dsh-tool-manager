@@ -34,6 +34,7 @@ describe("tool-manager catalog stats", () => {
       ungroupedTools: 2,
       onDemandTools: 2,
       disabledTools: 1,
+      pluginOnDemandTools: 0,
     });
     assert.equal(stats.ungroupedTools + stats.onDemandTools + stats.disabledTools, stats.totalTools);
   });
@@ -48,6 +49,7 @@ describe("tool-manager catalog stats", () => {
       ungroupedTools: 3,
       onDemandTools: 1,
       disabledTools: 1,
+      pluginOnDemandTools: 0,
     });
   });
 
@@ -65,6 +67,7 @@ describe("tool-manager catalog stats", () => {
       ungroupedTools: 1,
       onDemandTools: 2,
       disabledTools: 2,
+      pluginOnDemandTools: 0,
     });
   });
 
@@ -78,6 +81,7 @@ describe("tool-manager catalog stats", () => {
       ungroupedTools: 0,
       onDemandTools: 0,
       disabledTools: 0,
+      pluginOnDemandTools: 0,
     });
   });
 });

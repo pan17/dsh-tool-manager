@@ -103,6 +103,9 @@ export interface ObservedSchemaOptions {
   hostInventory?: boolean;
 }
 
+/** A catalog schema; `pluginOnDemand` marks the host-inventory-only entries. */
+export type ObservedToolSchema = ToolSchemaLike & { pluginOnDemand?: boolean };
+
 export class ToolPolicyRuntime {
   private settings: ToolManagerSettings;
   private readonly states = new Map<AgentLike, AgentState>();
@@ -537,8 +540,8 @@ export class ToolPolicyRuntime {
     for (const schema of schemasToAdd) schemas.set(schema.name, schema);
   }
 
-  observedSchemasFor(presetId: string, options: ObservedSchemaOptions = {}): ToolSchemaLike[] {
-    const merged = new Map<string, ToolSchemaLike>();
+  observedSchemasFor(presetId: string, options: ObservedSchemaOptions = {}): ObservedToolSchema[] {
+    const merged = new Map<string, ObservedToolSchema>();
     for (const schema of this.observedSchemas.get(presetId)?.values() ?? []) {
       merged.set(schema.name, schema);
     }
@@ -567,6 +570,7 @@ export class ToolPolicyRuntime {
       }
       for (const schema of state.baselineSchemas) merged.set(schema.name, schema);
     }
+    const beforeInventory = new Set(merged.keys());
     if (options.hostInventory !== false) {
       // The settings catalog describes the tool inventory that CAN be configured,
       // not the subset one session currently lets through. 0.3 plugins such as
@@ -598,6 +602,14 @@ export class ToolPolicyRuntime {
       } catch {
         // A Host whose inventory is unavailable keeps the observation-only catalog.
       }
+    }
+    // Names that entered only from the unscoped host inventory were never
+    // returned by a scope-resolved read: a plugin adds them to an Agent on its
+    // own cue (dsh-tool-agent-team's per-Agent added set, ds-harness-remote's
+    // include closure). They are the plugin's on-demand tools, not resident.
+    for (const name of merged.keys()) {
+      if (beforeInventory.has(name)) continue;
+      merged.set(name, { ...merged.get(name)!, pluginOnDemand: true });
     }
     const mergedValues = [...merged.values()];
     const onDemandOffered = officialOnDemandOfferedNames(this.hostTools());

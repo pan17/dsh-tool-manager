@@ -23,7 +23,7 @@ import {
   settingsForSave,
 } from "./policy.js";
 import { userNotices } from "./notices.js";
-import { ToolPolicyRuntime, type ObservedSchemaOptions } from "./runtime.js";
+import { ToolPolicyRuntime, type ObservedSchemaOptions, type ObservedToolSchema } from "./runtime.js";
 import { buildSnapshot, mergeSchemas } from "./snapshot.js";
 import {
   DISCOVERY_TOOL_NAME,
@@ -330,7 +330,7 @@ export interface PresetCatalogOptions {
   probe: PresetSchemaProbe;
   defaultPreset: DefaultPresetMount;
   /** Schemas observed on live Agents of one Preset, without probing. */
-  observed: (presetId: string, options?: ObservedSchemaOptions) => readonly ToolSchemaLike[];
+  observed: (presetId: string, options?: ObservedSchemaOptions) => readonly ObservedToolSchema[];
 }
 
 /**
@@ -421,7 +421,19 @@ export function createPresetCatalog(options: PresetCatalogOptions): PresetCatalo
   };
 
   return {
-    schemasFor: (presetId, options) => mergeSchemas(catalogedSchemas.get(presetId) ?? [], observed(presetId, options)),
+    schemasFor: (presetId, options) => {
+      const cataloged = catalogedSchemas.get(presetId) ?? [];
+      const known = new Set(cataloged.map((schema) => schema.name));
+      // A probe or live Agent already saw this name in its own scope: the host
+      // inventory did not create it, so clear the mark on the observed copy
+      // that mergeSchemas lets replace the cataloged one.
+      const observedSchemas = observed(presetId, options).map((schema) => (
+        schema.pluginOnDemand === true && known.has(schema.name)
+          ? { ...schema, pluginOnDemand: false }
+          : schema
+      ));
+      return mergeSchemas(cataloged, observedSchemas);
+    },
     ensure: async (presetId) => {
       await catalogSchemas(presetId);
     },
